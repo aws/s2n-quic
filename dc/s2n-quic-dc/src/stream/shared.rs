@@ -156,7 +156,9 @@ where
     pub fn stream_id(&self) -> stream::Id {
         let queue_id = self.remote_queue_id.load(Ordering::Relaxed);
         // TODO support alternative modes
-        stream::Id::normal(unsafe { VarInt::new_unchecked(queue_id) })
+        VarInt::new(queue_id)
+            .ok()
+            .and_then(stream::Id::normal)
             .expect("queue_id exceeds encoding limit")
     }
 
