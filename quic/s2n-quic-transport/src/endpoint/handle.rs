@@ -48,10 +48,12 @@ impl Handle {
         let (close_sender, close_receiver) = mpsc::channel(max_opening_connections);
 
         let endpoint_state = close::EndpointState::default();
+        let acceptor_close_sender = close_sender.clone();
         let closer = close::Closer::new(close_sender, endpoint_state.clone());
         let handle = Self {
             acceptor: Acceptor {
                 acceptor: acceptor_receiver,
+                _close_sender: acceptor_close_sender,
             },
             connector: Connector {
                 connector: connector_sender,
@@ -70,6 +72,16 @@ impl Handle {
 #[derive(Debug)]
 pub struct Acceptor {
     acceptor: AcceptorReceiver,
+    /// Never used to send: on a server this is the last close sender, so dropping the acceptor
+    /// terminates the close channel and wakes the endpoint.
+    _close_sender: CloseSender,
+}
+
+impl Drop for Acceptor {
+    fn drop(&mut self) {
+        // close the accept queue first so the endpoint sees it closed when woken
+        self.acceptor.close();
+    }
 }
 
 impl Acceptor {

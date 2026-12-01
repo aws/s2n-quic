@@ -84,3 +84,6 @@ mod signature_scheme;
 // This test uses real OS sockets, which conflicts with bach's simulated time scope on Windows.
 #[cfg(not(target_os = "windows"))]
 mod prioritized_socket;
+// This test uses real OS sockets, which conflicts with bach's simulated time scope on Windows.
+#[cfg(not(target_os = "windows"))]
+mod issue_3382;
