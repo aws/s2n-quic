@@ -265,16 +265,18 @@ async fn accept_conn<Sub: event::Subscriber + Clone>(
     };
 
     let socket = Arc::new(crate::stream::socket::application::Single(socket));
-    let mut connection =
-        crate::stream::tls::S2nTlsConnection::from_connection(socket.clone(), conn)?;
+    let mut connection = crate::stream::tls::S2nTlsConnection::from_connection(conn)?;
 
-    connection.negotiate(Some(buffer)).await.map_err(|e| {
-        if connection.is_synthetic() {
-            std::io::Error::from(Synthetic(e))
-        } else {
-            e
-        }
-    })?;
+    connection
+        .negotiate(&socket, Some(buffer))
+        .await
+        .map_err(|e| {
+            if connection.is_synthetic() {
+                std::io::Error::from(Synthetic(e))
+            } else {
+                e
+            }
+        })?;
 
     // The handshake is complete at this point, so the stream should be considered open. Eventually
     // at this point we'll want to export the TLS keys from the connection and add those into the
