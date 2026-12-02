@@ -81,6 +81,18 @@ impl CryptoStream {
     }
 
     pub fn on_crypto_frame(&mut self, frame: CryptoRef) -> Result<(), transport::Error> {
+        //= https://www.rfc-editor.org/rfc/rfc9000#section-19.6
+        //# Receipt of a frame that exceeds
+        //# this limit MUST be treated as a connection error of type
+        //# FRAME_ENCODING_ERROR or CRYPTO_BUFFER_EXCEEDED.
+
+        // Compute the end offset with checked arithmetic before any other use so
+        // peer-supplied offsets near `VarInt::MAX` can't overflow.
+        let end_offset = frame
+            .offset
+            .checked_add_usize(frame.data.len())
+            .ok_or(transport::Error::CRYPTO_BUFFER_EXCEEDED)?;
+
         //= https://www.rfc-editor.org/rfc/rfc9001#section-4.1.3
         //# *  If the packet is from a previously installed encryption level, it
         //# MUST NOT contain data that extends past the end of previously
@@ -88,7 +100,7 @@ impl CryptoStream {
         //# violations of this requirement as a connection error of type
         //# PROTOCOL_VIOLATION.
 
-        if self.is_finished && frame.offset + frame.data.len() > self.rx.total_received_len() {
+        if self.is_finished && end_offset > self.rx.total_received_len() {
             return Err(transport::Error::PROTOCOL_VIOLATION);
         }
 
@@ -103,11 +115,6 @@ impl CryptoStream {
         // Enforce the buffer size limit required by RFC 9000 §7.5.
         // This bounds the maximum distance between the read cursor and the farthest
         // byte a peer can write, capping total Reassembler memory for the crypto stream.
-        let end_offset = frame
-            .offset
-            .checked_add_usize(frame.data.len())
-            .ok_or(transport::Error::CRYPTO_BUFFER_EXCEEDED)?;
-
         let buffered = end_offset.as_u64().saturating_sub(self.rx.consumed_len());
         if buffered > MAX_CRYPTO_BUFFER_SIZE {
             //= https://www.rfc-editor.org/rfc/rfc9000#section-7.5
@@ -220,6 +227,30 @@ mod tests {
         // Without consuming anything, a frame slightly larger than the limit should fail
         let frame = Crypto {
             offset: VarInt::new(MAX_CRYPTO_BUFFER_SIZE + 1).unwrap(),
+            data: &[0u8; 1][..],
+        };
+        let err = stream.on_crypto_frame(frame).unwrap_err();
+        assert_eq!(err.code, transport::Error::CRYPTO_BUFFER_EXCEEDED.code);
+    }
+
+    #[test]
+    fn finished_stream_rejects_offset_overflow() {
+        let mut stream = CryptoStream::new();
+        stream.finish().unwrap();
+        // offset + len exceeds VarInt::MAX. This must return an error rather than panic
+        let frame = Crypto {
+            offset: VarInt::MAX,
+            data: &[0u8; 1][..],
+        };
+        let err = stream.on_crypto_frame(frame).unwrap_err();
+        assert_eq!(err.code, transport::Error::CRYPTO_BUFFER_EXCEEDED.code);
+    }
+
+    #[test]
+    fn unfinished_stream_rejects_offset_overflow() {
+        let mut stream = CryptoStream::new();
+        let frame = Crypto {
+            offset: VarInt::MAX,
             data: &[0u8; 1][..],
         };
         let err = stream.on_crypto_frame(frame).unwrap_err();
