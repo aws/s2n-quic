@@ -31,7 +31,7 @@ use std::{
     task::Poll,
     time::Duration,
 };
-use tokio::net::TcpStream;
+use tokio::{io::ReadBuf, net::TcpStream};
 
 use crate::{
     msg,
@@ -42,12 +42,14 @@ use crate::{
     },
 };
 
+mod callbacks;
 mod cert_chain;
 
+use callbacks::CallbackResetGuard;
+pub use callbacks::{TlsRead, TlsWrite};
 pub use cert_chain::CertificateChain;
 
 pub struct S2nTlsConnection {
-    socket: Option<Arc<Single<TcpStream>>>,
     connection: Mutex<(Conn, ReadState)>,
     cert_chain: Option<CertificateChain>,
 }
@@ -74,16 +76,14 @@ where
 }
 
 impl S2nTlsConnection {
-    pub fn from_connection(
-        socket: Arc<Single<TcpStream>>,
-        mut connection: Conn,
-    ) -> io::Result<Self> {
+    pub fn from_connection(mut connection: Conn) -> io::Result<Self> {
+        // TODO: With self-service blinding, s2n-tls expects callers to wait out
+        // `remaining_blinding_delay` before reporting a failure or closing the connection.
         (*connection)
             .as_mut()
             .set_blinding(s2n_tls::enums::Blinding::SelfService)?;
 
         Ok(S2nTlsConnection {
-            socket: Some(socket),
             connection: Mutex::new((
                 connection,
                 ReadState {
@@ -95,43 +95,98 @@ impl S2nTlsConnection {
         })
     }
 
+    pub fn poll_negotiate<IO: TlsRead + TlsWrite>(
+        &mut self,
+        io: &mut IO,
+        waker: &std::task::Waker,
+    ) -> Poll<io::Result<()>> {
+        #[expect(
+            clippy::unwrap_used,
+            reason = "lock is only poisoned if another thread already panicked while holding it"
+        )]
+        let s2n_connection = &mut self.connection.get_mut().unwrap().0;
+        let mut connection = CallbackResetGuard::io((**s2n_connection).as_mut(), io);
+        connection.set_waker(Some(waker))?;
+        match connection.poll_negotiate() {
+            Poll::Ready(Ok(_)) => {
+                drop(connection);
+                self.cert_chain = match (**s2n_connection).as_mut().peer_cert_chain() {
+                    Ok(chain) => Some(CertificateChain::new(chain)?),
+                    Err(error) if error.name() == "S2N_ERR_CERT_NOT_VALIDATED" => None,
+                    Err(error) => return Poll::Ready(Err(error.into())),
+                };
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e.into())),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    pub fn poll_send<W: TlsWrite>(&self, io: &mut W, plaintext: &[u8]) -> Poll<io::Result<usize>> {
+        let mut guard = self.lock();
+        let mut connection = CallbackResetGuard::write_to((*guard.0).as_mut(), io);
+        connection.poll_send(plaintext).map_err(Into::into)
+    }
+
+    pub fn poll_recv<R: TlsRead>(
+        &self,
+        io: &mut R,
+        plaintext: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        let mut guard = self.lock();
+        let mut connection = CallbackResetGuard::read_from((*guard.0).as_mut(), io);
+        connection.poll_recv(plaintext).map_err(Into::into)
+    }
+
+    /// Returns `Pending` without doing any I/O while a blinding delay is outstanding, which nothing
+    /// wakes. Call again once [`Self::remaining_blinding_delay`] has passed.
+    pub fn poll_shutdown_send<W: TlsWrite>(&self, io: &mut W) -> Poll<io::Result<()>> {
+        let mut guard = self.lock();
+        let mut connection = CallbackResetGuard::write_to((*guard.0).as_mut(), io);
+        connection
+            .poll_shutdown_send()
+            .map_ok(|_| ())
+            .map_err(Into::into)
+    }
+
+    pub fn remaining_blinding_delay(&self) -> io::Result<Duration> {
+        Ok((*self.lock().0).as_mut().remaining_blinding_delay()?)
+    }
+
+    pub fn protocol(&self) -> Option<s2n_tls::enums::Version> {
+        (*self.lock().0).as_mut().actual_protocol_version().ok()
+    }
+
+    pub fn cipher_suite(&self) -> Option<String> {
+        (*self.lock().0)
+            .as_mut()
+            .cipher_suite()
+            .ok()
+            .map(str::to_string)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, (Conn, ReadState)> {
+        #[expect(
+            clippy::unwrap_used,
+            reason = "lock is only poisoned if another thread already panicked while holding it"
+        )]
+        self.connection.lock().unwrap()
+    }
+
     pub(crate) async fn negotiate(
         &mut self,
+        socket: &Single<TcpStream>,
         mut initial_read_buffer: Option<crate::msg::recv::Message>,
     ) -> io::Result<()> {
-        let socket = self
-            .socket
-            .as_deref()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "TLS already negotiated"))?;
         std::future::poll_fn(|cx| -> Poll<io::Result<()>> {
-            #[expect(
-                clippy::unwrap_used,
-                reason = "lock is only poisoned if another thread already panicked while holding it"
-            )]
-            let s2n_connection = &mut self.connection.get_mut().unwrap().0;
-
-            let context = NegotiateContext {
+            let mut context = NegotiateContext {
                 socket,
                 waker: cx.waker(),
                 initial_read_buffer: initial_read_buffer.as_mut(),
             };
 
-            let mut connection = CallbackResetGuard {
-                conn: (**s2n_connection).as_mut(),
-                reset_write: true,
-                reset_read: true,
-            };
-
-            connection.set_receive_callback(Some(recv_direct_cb))?;
-            connection.set_send_callback(Some(send_direct_cb))?;
-            connection.set_waker(Some(cx.waker()))?;
-
-            let mut connection = connection.set_context(&context);
-
-            let res = match connection.poll_negotiate() {
-                Poll::Ready(Ok(_)) => {
-                    drop(connection);
-
+            let res = match self.poll_negotiate(&mut context, cx.waker()) {
+                Poll::Ready(Ok(())) => {
                     // No trailing bytes allowed. The connection when initially accepted shouldn't
                     // have any additional records after the ClientHello -- such records require
                     // the server to have responded with something, which can only happen after
@@ -139,6 +194,7 @@ impl S2nTlsConnection {
                     // as an error and the connection is closed.
                     if let Some(buffer) = &mut initial_read_buffer {
                         if !buffer.is_empty() {
+                            self.cert_chain = None;
                             let e = io::Error::new(
                                 std::io::ErrorKind::InvalidData,
                                 "received data pre-handshake",
@@ -147,25 +203,15 @@ impl S2nTlsConnection {
                         }
                     }
 
-                    self.cert_chain = match (**s2n_connection).as_mut().peer_cert_chain() {
-                        Ok(chain) => Some(CertificateChain::new(chain)?),
-                        Err(error) if error.name() == "S2N_ERR_CERT_NOT_VALIDATED" => None,
-                        Err(error) => return Poll::Ready(Err(error.into())),
-                    };
-
                     Poll::Ready(Ok(()))
                 }
-                Poll::Ready(Err(e)) => Poll::Ready(Err(e.into())),
+                Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
                 Poll::Pending => Poll::Pending,
             };
 
             res
         })
-        .await?;
-        // Dataplane TLS uses in-memory buffers. Release the handshake socket
-        // reference so application rebinding can drop its old registration.
-        self.socket = None;
-        Ok(())
+        .await
     }
 
     #[expect(
@@ -184,15 +230,8 @@ impl S2nTlsConnection {
         R: s2n_quic_core::buffer::reader::storage::Infallible,
     {
         let mut guard = self.connection.lock().unwrap();
-        let conn = CallbackResetGuard {
-            conn: (*guard.0).as_mut(),
-            reset_write: true,
-            reset_read: false,
-        };
-
-        let mut conn = conn.set_context_mut(message);
-        conn.set_send_callback(Some(send_io_cb::<M>))
-            .expect("infallible");
+        let mut writer = MessageWriter(message);
+        let mut conn = CallbackResetGuard::write_to((*guard.0).as_mut(), &mut writer);
 
         // FIXME: If the application writes a large payload, this loop ends up buffering that
         // payload inside the s2n-quic-dc buffer before we even start transmitting to the network.
@@ -252,14 +291,7 @@ impl S2nTlsConnection {
     ) -> Result<(), super::recv::Error> {
         let mut guard = self.connection.lock().unwrap();
         let (conn, read_state) = &mut *guard;
-        let conn = CallbackResetGuard {
-            conn: (**conn).as_mut(),
-            reset_write: false,
-            reset_read: true,
-        };
-
-        let mut conn = conn.set_context_mut(input);
-        conn.set_receive_callback(Some(recv_io_cb)).unwrap();
+        let mut conn = CallbackResetGuard::read_from((**conn).as_mut(), input);
 
         // FIXME: We should be reading directly into `output`, but currently Interposer doesn't
         // expose the spare capacity as a buffer we can write to. That's probably fixable since we
@@ -349,7 +381,7 @@ impl S2nTlsConnection {
         conn.peek_buffered_len()
     }
 
-    pub(crate) fn peer_cert_chain(&self) -> Option<&CertificateChain> {
+    pub fn peer_cert_chain(&self) -> Option<&CertificateChain> {
         self.cert_chain.as_ref()
     }
 
@@ -376,304 +408,139 @@ impl S2nTlsConnection {
 /// `NegotiateContext` for poll_negotiate.
 ///
 /// This is registered with s2n-tls during poll_negotiate for the callbacks to call, used with
-/// [`recv_direct_cb`] and [`send_direct_cb`].
+/// [`TlsRead`] and [`TlsWrite`].
 struct NegotiateContext<'a> {
     socket: &'a Single<TcpStream>,
     waker: &'a std::task::Waker,
     initial_read_buffer: Option<&'a mut crate::msg::recv::Message>,
 }
 
-/// The function should return the number of bytes received, or set errno and return an error code < 0.
-#[allow(clippy::extra_unused_lifetimes)]
-unsafe extern "C" fn recv_direct_cb<'a>(
-    ctx: *mut core::ffi::c_void,
-    buf: *mut u8,
-    len: u32,
-) -> i32 {
-    #[expect(
-        clippy::unwrap_used,
-        reason = "ctx is the non-null NegotiateContext pointer we set on the connection before s2n-tls invokes this callback"
-    )]
-    let ctx = ctx.cast::<NegotiateContext<'a>>().as_mut::<'a>().unwrap();
+impl TlsRead for NegotiateContext<'_> {
+    fn read(&mut self, buf: &mut ReadBuf<'_>) -> io::Result<()> {
+        let mut cx = std::task::Context::from_waker(self.waker);
 
-    let mut cx = std::task::Context::from_waker(ctx.waker);
+        // Consume from the initial read buffer before we read from the socket.
+        if let Some(initial_read_buffer) = self.initial_read_buffer.as_mut() {
+            let peeked = initial_read_buffer.peek();
 
-    // FIXME: The output is not necessarily initialized, but we don't currently have an
-    // uninit-compatible socket read API. In practice the buffer isn't read from but this is
-    // potential undefined behavior.
-    let buf = std::slice::from_raw_parts_mut(buf, len as usize);
+            let consumed = std::cmp::min(buf.remaining(), peeked.len());
+            buf.put_slice(&peeked[..consumed]);
+            initial_read_buffer.consume(consumed);
 
-    // Consume from the initial read buffer before we read from the socket.
-    if let Some(initial_read_buffer) = ctx.initial_read_buffer.as_mut() {
-        let peeked = initial_read_buffer.peek();
-
-        let consumed = std::cmp::min(buf.len(), peeked.len());
-        buf[..consumed].copy_from_slice(&peeked[..consumed]);
-        initial_read_buffer.consume(consumed);
-
-        if consumed > 0 {
-            return consumed as i32;
+            if consumed > 0 {
+                return Ok(());
+            }
         }
-    }
 
-    let buf = std::io::IoSliceMut::new(buf);
-    let mut addr = Default::default();
-    let mut cmsg = Default::default();
+        // FIXME: The output is not necessarily initialized, but we don't currently have an
+        // uninit-compatible socket read API. In practice the buffer isn't read from but this is
+        // potential undefined behavior.
+        let unfilled = unsafe { &mut *(std::ptr::from_mut(buf.unfilled_mut()) as *mut [u8]) };
 
-    match ctx
-        .socket
-        .read_application()
-        .poll_recv(&mut cx, &mut addr, &mut cmsg, &mut [buf])
-    {
-        Poll::Ready(Ok(r)) => r as i32,
-        Poll::Ready(Err(e)) => {
-            nix::errno::Errno::try_from(e)
-                .unwrap_or(nix::errno::Errno::EIO)
-                .set();
-            -1
-        }
-        Poll::Pending => {
-            nix::errno::Errno::EWOULDBLOCK.set();
-            -1
+        let unfilled = std::io::IoSliceMut::new(unfilled);
+        let mut addr = Default::default();
+        let mut cmsg = Default::default();
+
+        match self.socket.read_application().poll_recv(
+            &mut cx,
+            &mut addr,
+            &mut cmsg,
+            &mut [unfilled],
+        ) {
+            Poll::Ready(Ok(len)) => {
+                // SAFETY: The socket wrote `len` bytes.
+                unsafe { buf.assume_init(len) };
+                buf.advance(len);
+                Ok(())
+            }
+            Poll::Ready(Err(e)) => Err(e),
+            Poll::Pending => Err(io::ErrorKind::WouldBlock.into()),
         }
     }
 }
 
-/// The function should return the number of bytes sent or set errno and return an error code < 0.
-#[allow(clippy::extra_unused_lifetimes)]
-unsafe extern "C" fn send_direct_cb<'a>(
-    ctx: *mut core::ffi::c_void,
-    buf: *const u8,
-    len: u32,
-) -> i32 {
-    #[expect(
-        clippy::unwrap_used,
-        reason = "ctx is the non-null NegotiateContext pointer we set on the connection before s2n-tls invokes this callback"
-    )]
-    let ctx = ctx.cast::<NegotiateContext<'a>>().as_ref::<'a>().unwrap();
+impl TlsWrite for NegotiateContext<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut cx = std::task::Context::from_waker(self.waker);
 
-    let mut cx = std::task::Context::from_waker(ctx.waker);
+        let buf = std::io::IoSlice::new(buf);
 
-    let buf = std::slice::from_raw_parts(buf, len as usize);
-    let buf = std::io::IoSlice::new(buf);
+        let addr = Default::default();
+        let ecn = Default::default();
 
-    let addr = Default::default();
-    let ecn = Default::default();
-
-    match ctx
-        .socket
-        .write_application()
-        .poll_send(&mut cx, &addr, ecn, &[buf])
-    {
-        Poll::Ready(Ok(r)) => r as i32,
-        Poll::Ready(Err(e)) => {
-            nix::errno::Errno::try_from(e)
-                .unwrap_or(nix::errno::Errno::EIO)
-                .set();
-            -1
-        }
-        Poll::Pending => {
-            nix::errno::Errno::EWOULDBLOCK.set();
-            -1
+        match self
+            .socket
+            .write_application()
+            .poll_send(&mut cx, &addr, ecn, &[buf])
+        {
+            Poll::Ready(result) => result,
+            Poll::Pending => Err(io::ErrorKind::WouldBlock.into()),
         }
     }
 }
 
-/// The function should return the number of bytes sent or set errno and return an error code < 0.
-unsafe extern "C" fn send_io_cb<'a, M>(ctx: *mut core::ffi::c_void, buf: *const u8, len: u32) -> i32
+/// Writes what s2n-tls sends into the stream's send buffer.
+struct MessageWriter<'a, M>(&'a mut M);
+
+impl<M> TlsWrite for MessageWriter<'_, M>
 where
-    M: 'a + super::send::application::state::Message,
+    M: super::send::application::state::Message,
 {
-    #[expect(
-        clippy::unwrap_used,
-        reason = "ctx is the non-null message context pointer we set on the connection before s2n-tls invokes this callback"
-    )]
-    let message = ctx.cast::<M>().as_mut::<'a>().unwrap();
+    fn write(&mut self, mut buf: &[u8]) -> io::Result<usize> {
+        let len = buf.len();
 
-    // Clamp the length such that we can never fail when converting the written length into an i32
-    // for the return type.
-    let len = len.clamp(0, i32::MAX as u32);
+        while !buf.is_empty() {
+            #[expect(
+                clippy::unwrap_used,
+                reason = "the split point is clamped to at most buf.len(), so split_off is always in range"
+            )]
+            let part = buf
+                .split_off(..buf.len().clamp(0, u16::MAX as usize))
+                .unwrap();
+            // FIXME: this return whether it allocated or not, we should have the event for that here too.
+            self.0.push(part.len(), |mut b| {
+                b.put_slice(part);
 
-    let mut buf = std::slice::from_raw_parts(buf, len as usize);
+                crate::stream::send::application::transmission::Event {
+                    packet_number: VarInt::ZERO,
+                    info: crate::stream::send::application::transmission::Info {
+                        // Soundness critical to get this right - it's used to set the segment length we
+                        // wrote to the socket.
+                        packet_len: part.len() as u16,
+                        retransmission: None,
+                        stream_offset: VarInt::ZERO,
+                        payload_len: 0,
+                        included_fin: Default::default(),
+                        time_sent: unsafe { Timestamp::from_duration(Duration::from_millis(1)) },
+                        ecn: Default::default(),
+                    },
+                    has_more_app_data: false,
+                }
+            });
+        }
 
-    while !buf.is_empty() {
-        #[expect(
-            clippy::unwrap_used,
-            reason = "the split point is clamped to at most buf.len(), so split_off is always in range"
-        )]
-        let part = buf
-            .split_off(..buf.len().clamp(0, u16::MAX as usize))
-            .unwrap();
-        // FIXME: this return whether it allocated or not, we should have the event for that here too.
-        message.push(part.len(), |mut b| {
-            b.put_slice(part);
-
-            crate::stream::send::application::transmission::Event {
-                packet_number: VarInt::ZERO,
-                info: crate::stream::send::application::transmission::Info {
-                    // Soundness critical to get this right - it's used to set the segment length we
-                    // wrote to the socket.
-                    packet_len: part.len() as u16,
-                    retransmission: None,
-                    stream_offset: VarInt::ZERO,
-                    payload_len: 0,
-                    included_fin: Default::default(),
-                    time_sent: unsafe { Timestamp::from_duration(Duration::from_millis(1)) },
-                    ecn: Default::default(),
-                },
-                has_more_app_data: false,
-            }
-        });
+        Ok(len)
     }
-
-    #[expect(
-        clippy::unwrap_used,
-        reason = "clamped original length such that this is infallible"
-    )]
-    i32::try_from(len).unwrap()
 }
 
-/// The function should return the number of bytes received, or set errno and return an error code < 0.
-#[allow(clippy::extra_unused_lifetimes)]
-unsafe extern "C" fn recv_io_cb<'a>(ctx: *mut core::ffi::c_void, buf: *mut u8, len: u32) -> i32 {
-    // Note that we intentionally aren't assuming unique access, since we intend to call from
-    // multiple threads.
-    #[expect(
-        clippy::unwrap_used,
-        reason = "ctx is the non-null RecvBuffer context pointer we set on the connection before s2n-tls invokes this callback"
-    )]
-    let mut ctx = ctx
-        .cast::<super::recv::shared::RecvBuffer>()
-        .as_mut::<'a>()
-        .unwrap();
+impl TlsRead for super::recv::shared::RecvBuffer {
+    fn read(&mut self, buf: &mut ReadBuf<'_>) -> io::Result<()> {
+        // Note that we intentionally aren't assuming unique access, since we intend to call from
+        // multiple threads.
+        let crate::either::Either::A(a) = self else {
+            unreachable!("only local buffer for TLS stream");
+        };
 
-    let crate::either::Either::A(a) = &mut ctx else {
-        unreachable!("only local buffer for TLS stream");
-    };
-
-    let output = bytes::buf::UninitSlice::from_raw_parts_mut(buf, len as usize);
-    let written = a.copy_into(output);
-    if written == 0 {
-        if a.saw_fin() {
-            0
+        // SAFETY: `copy_into` only writes to the slice, never de-initializing it.
+        let output = bytes::buf::UninitSlice::uninit(unsafe { buf.unfilled_mut() });
+        let written = a.copy_into(output);
+        // SAFETY: `copy_into` wrote `written` bytes.
+        unsafe { buf.assume_init(written) };
+        buf.advance(written);
+        if written == 0 && !a.saw_fin() {
+            Err(io::ErrorKind::WouldBlock.into())
         } else {
-            nix::errno::Errno::EWOULDBLOCK.set();
-            -1
-        }
-    } else {
-        written as i32
-    }
-}
-
-unsafe extern "C" fn unreachable_recv_io_cb(_: *mut core::ffi::c_void, _: *mut u8, _: u32) -> i32 {
-    unreachable!(
-        "s2n-tls should not call I/O callbacks outside of application controlled send/receive"
-    );
-}
-
-unsafe extern "C" fn unreachable_send_io_cb(
-    _: *mut core::ffi::c_void,
-    _: *const u8,
-    _: u32,
-) -> i32 {
-    unreachable!(
-        "s2n-tls should not call I/O callbacks outside of application controlled send/receive"
-    );
-}
-
-struct CallbackResetGuard<'a> {
-    conn: &'a mut s2n_tls::connection::Connection,
-    reset_write: bool,
-    reset_read: bool,
-}
-
-// These setters ensure that we capture the given reference for the duration of
-// `CallbackResetGuard`, ensuring it can't get dropped earlier. In the mutable case, it also can't
-// be accessed at all.
-impl<'a> CallbackResetGuard<'a> {
-    fn set_context<T>(self, context: &'a T) -> Self {
-        // SAFETY: These are reset in Drop, and we ensure that context lives at least that long by
-        // capturing it for the same lifetime as connection.
-        //
-        // This also relies on a module-wide invariant that the T here is the same as used in callbacks
-        // set in surrounding code.
-        unsafe {
-            if self.reset_write {
-                self.conn
-                    .set_send_context(context as *const T as *mut std::ffi::c_void)
-                    .expect("infallible");
-            }
-            if self.reset_read {
-                self.conn
-                    .set_receive_context(context as *const T as *mut std::ffi::c_void)
-                    .expect("infallible");
-            }
-            self
-        }
-    }
-
-    fn set_context_mut<T>(self, context: &'a mut T) -> Self {
-        // SAFETY: These are reset in Drop, and we ensure that context lives at least that long by
-        // capturing it for the same lifetime as connection.
-        //
-        // This also relies on a module-wide invariant that the T here is the same as used in callbacks
-        // set in surrounding code.
-        unsafe {
-            if self.reset_write {
-                self.conn
-                    .set_send_context(context as *mut _ as *mut std::ffi::c_void)
-                    .expect("infallible");
-            }
-            if self.reset_read {
-                self.conn
-                    .set_receive_context(context as *mut _ as *mut std::ffi::c_void)
-                    .expect("infallible");
-            }
-            self
-        }
-    }
-}
-
-impl std::ops::Deref for CallbackResetGuard<'_> {
-    type Target = s2n_tls::connection::Connection;
-
-    fn deref(&self) -> &Self::Target {
-        self.conn
-    }
-}
-
-impl std::ops::DerefMut for CallbackResetGuard<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.conn
-    }
-}
-
-impl Drop for CallbackResetGuard<'_> {
-    fn drop(&mut self) {
-        // SAFETY: Resetting the callbacks is effectively infallible in Rust, they are only doing
-        // more than a field write if managed send I/O is enabled in s2n-tls (which it never is for
-        // s2n-tls Rust bindings). We need to reset them for soundness so our only option is to
-        // abort if we got that wrong.
-        //
-        // If we panicked then the unwind could run destructors invoking the old callbacks, which
-        // would potentially reference already freed memory: the context is pointing to the stack.
-        unsafe {
-            if self.reset_write {
-                self.conn
-                    .set_send_context(std::ptr::null_mut())
-                    .unwrap_or_else(|_| std::process::abort());
-                self.conn
-                    .set_send_callback(Some(unreachable_send_io_cb))
-                    .unwrap_or_else(|_| std::process::abort());
-            }
-            if self.reset_read {
-                self.conn
-                    .set_receive_context(std::ptr::null_mut())
-                    .unwrap_or_else(|_| std::process::abort());
-                self.conn
-                    .set_receive_callback(Some(unreachable_recv_io_cb))
-                    .unwrap_or_else(|_| std::process::abort());
-            }
+            Ok(())
         }
     }
 }
