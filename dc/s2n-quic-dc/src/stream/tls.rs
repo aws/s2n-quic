@@ -194,6 +194,7 @@ impl S2nTlsConnection {
                     // as an error and the connection is closed.
                     if let Some(buffer) = &mut initial_read_buffer {
                         if !buffer.is_empty() {
+                            self.cert_chain = None;
                             let e = io::Error::new(
                                 std::io::ErrorKind::InvalidData,
                                 "received data pre-handshake",
