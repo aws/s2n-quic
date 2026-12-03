@@ -237,7 +237,7 @@ mod tests {
     fn finished_stream_rejects_offset_overflow() {
         let mut stream = CryptoStream::new();
         stream.finish().unwrap();
-        // offset + len exceeds VarInt::MAX. This must return an error rather than panic
+        // offset + len exceeds VarInt::MAX.
         let frame = Crypto {
             offset: VarInt::MAX,
             data: &[0u8; 1][..],
