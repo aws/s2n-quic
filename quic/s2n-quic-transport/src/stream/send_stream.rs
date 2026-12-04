@@ -252,7 +252,8 @@ impl StreamFlowController {
             self.highest_requested_connection_flow_control_window,
             self.max_stream_data,
         );
-        let missing_connection_window = target.saturating_sub(self.acquired_connection_flow_controller_window);
+        let missing_connection_window =
+            target.saturating_sub(self.acquired_connection_flow_controller_window);
 
         if missing_connection_window > VarInt::from_u32(0) {
             // Acquire as much window from the connection as possible to satisfy
