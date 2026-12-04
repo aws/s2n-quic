@@ -901,10 +901,9 @@ where
         (*connection).as_mut().set_server_name(&server_name)?;
 
         let socket = Arc::new(crate::stream::socket::application::Single(socket));
-        let mut connection =
-            crate::stream::tls::S2nTlsConnection::from_connection(socket.clone(), connection)?;
+        let mut connection = crate::stream::tls::S2nTlsConnection::from_connection(connection)?;
 
-        let res = connection.negotiate(None).await;
+        let res = connection.negotiate(&socket, None).await;
 
         let negotiate_end = env.clock().get_time();
 

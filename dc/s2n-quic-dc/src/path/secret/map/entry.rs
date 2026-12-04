@@ -4,7 +4,7 @@
 use super::{
     size_of::SizeOf,
     status::{Dedup, IsRetired},
-    Map,
+    LocalEndpointId, Map,
 };
 use crate::{
     credentials::{self, Credentials},
@@ -57,6 +57,9 @@ pub struct Entry {
     // maps while not having two writes and wasting an extra byte of space.
     accessed: AtomicU8,
     application_data: Option<ApplicationData>,
+    /// The local endpoint that initiated the handshake creating this entry; `None` if the handshake
+    /// was accepted.
+    initiated_by: Option<LocalEndpointId>,
 }
 
 impl SizeOf for Entry {
@@ -72,6 +75,7 @@ impl SizeOf for Entry {
             accessed,
             application_data,
             accessed_at,
+            initiated_by,
         } = self;
         creation_time.size()
             + peer.size()
@@ -83,8 +87,11 @@ impl SizeOf for Entry {
             + accessed.size()
             + application_data.size()
             + accessed_at.size()
+            + initiated_by.size()
     }
 }
+
+impl SizeOf for Option<LocalEndpointId> {}
 
 impl SizeOf for Option<ApplicationData> {
     fn size(&self) -> usize {
@@ -128,7 +135,68 @@ impl Entry {
             accessed: AtomicU8::new(0),
             accessed_at: AccessedAt(AtomicU64::new(0)),
             application_data,
+            initiated_by: None,
         }
+    }
+
+    pub(crate) fn with_initiated_by(mut self, initiated_by: Option<LocalEndpointId>) -> Self {
+        self.initiated_by = initiated_by;
+        self
+    }
+
+    pub(crate) fn initiated_by(&self) -> Option<LocalEndpointId> {
+        self.initiated_by
+    }
+
+    pub(super) fn from_restored_parts(
+        peer: SocketAddr,
+        secret: schedule::Secret,
+        sender: sender::State,
+        receiver: receiver::State,
+        parameters: dc::ApplicationParams,
+        creation_time: Instant,
+        application_data: Option<ApplicationData>,
+    ) -> Self {
+        parameters
+            .max_datagram_size
+            .fetch_min(crate::stream::MAX_DATAGRAM_SIZE as _, Ordering::Relaxed);
+
+        Self {
+            creation_time,
+            peer,
+            secret,
+            retired: Default::default(),
+            sender,
+            receiver,
+            parameters,
+            accessed: AtomicU8::new(0),
+            accessed_at: AccessedAt(AtomicU64::new(0)),
+            application_data,
+            initiated_by: None,
+        }
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub fn fake(peer: SocketAddr, receiver: Option<receiver::State>) -> Arc<Entry> {
+        Self::fake_initiated_by(peer, receiver, None)
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn fake_initiated_by(
+        peer: SocketAddr,
+        receiver: Option<receiver::State>,
+        initiated_by: Option<LocalEndpointId>,
+    ) -> Arc<Entry> {
+        Self::fake_with(peer, receiver, Instant::now(), initiated_by)
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub fn fake_with_creation_time(
+        peer: SocketAddr,
+        receiver: Option<receiver::State>,
+        creation_time: Instant,
+    ) -> Arc<Entry> {
+        Self::fake_with(peer, receiver, creation_time, None)
     }
 
     #[cfg(any(test, feature = "testing"))]
@@ -136,26 +204,34 @@ impl Entry {
         clippy::unwrap_used,
         reason = "test-support helper may panic to surface setup failures"
     )]
-    pub fn fake(peer: SocketAddr, receiver: Option<receiver::State>) -> Arc<Entry> {
+    fn fake_with(
+        peer: SocketAddr,
+        receiver: Option<receiver::State>,
+        creation_time: Instant,
+        initiated_by: Option<LocalEndpointId>,
+    ) -> Arc<Entry> {
         let receiver = receiver.unwrap_or_default();
 
         let mut secret = [0; 32];
         aws_lc_rs::rand::fill(&mut secret).unwrap();
 
-        Arc::new(Entry::new(
-            peer,
-            schedule::Secret::new(
-                schedule::Ciphersuite::AES_GCM_128_SHA256,
-                dc::SUPPORTED_VERSIONS[0],
-                s2n_quic_core::endpoint::Type::Client,
-                &secret,
-            ),
-            sender::State::new([0; control::TAG_LEN]),
-            receiver,
-            dc::testing::TEST_APPLICATION_PARAMS,
-            dc::testing::TEST_REHANDSHAKE_PERIOD,
-            None,
-        ))
+        Arc::new(
+            Entry::from_restored_parts(
+                peer,
+                schedule::Secret::new(
+                    schedule::Ciphersuite::AES_GCM_128_SHA256,
+                    dc::SUPPORTED_VERSIONS[0],
+                    s2n_quic_core::endpoint::Type::Client,
+                    &secret,
+                ),
+                sender::State::new([0; control::TAG_LEN]),
+                receiver,
+                dc::testing::TEST_APPLICATION_PARAMS,
+                creation_time,
+                None,
+            )
+            .with_initiated_by(initiated_by),
+        )
     }
 
     pub fn peer(&self) -> &SocketAddr {
@@ -329,6 +405,11 @@ impl Entry {
     #[cfg(test)]
     pub fn reset_sender_counter(&self) {
         self.sender.reset_counter();
+    }
+
+    #[cfg(test)]
+    pub fn simulate_stale_key(&self, min_key_id: crate::credentials::KeyId) {
+        self.sender.update_for_stale_key(min_key_id);
     }
 }
 

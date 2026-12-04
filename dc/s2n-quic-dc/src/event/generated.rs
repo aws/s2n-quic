@@ -2692,6 +2692,14 @@ pub mod api {
         /// The number of Path Secret ID entries created within the last rehandshake period (usually 24
         /// hours)
         pub id_entries_in_last_hs_period: usize,
+        /// The number of Path Secret ID entries created as a client within the last rehandshake period
+        pub id_entries_in_last_hs_period_client: usize,
+        /// The percentage of cache capacity occupied by recent client Path Secret ID entries
+        pub id_entries_in_last_hs_period_client_utilization: f32,
+        /// The number of Path Secret ID entries created as a server within the last rehandshake period
+        pub id_entries_in_last_hs_period_server: usize,
+        /// The percentage of cache capacity occupied by recent server Path Secret ID entries
+        pub id_entries_in_last_hs_period_server_utilization: f32,
         /// The utilization percentage of Path Secret ID entries created within the last rehandshake
         /// period (usually 24 hours)
         pub id_entries_in_last_hs_period_utilization: f32,
@@ -2703,6 +2711,10 @@ pub mod api {
         pub handshake_requests_skipped: usize,
         /// How long we kept the handshake lock held (this blocks completing handshakes).
         pub handshake_lock_duration: core::time::Duration,
+        /// Entries inserted since the previous cycle, or zero unless this cycle journaled
+        pub entries_inserted: u64,
+        /// Entries handed to the entry consumer, or zero unless this cycle journaled
+        pub entries_journaled: u64,
         /// Total duration of a cycle.
         pub duration: core::time::Duration,
     }
@@ -2742,6 +2754,22 @@ pub mod api {
                 &self.id_entries_in_last_hs_period,
             );
             fmt.field(
+                "id_entries_in_last_hs_period_client",
+                &self.id_entries_in_last_hs_period_client,
+            );
+            fmt.field(
+                "id_entries_in_last_hs_period_client_utilization",
+                &self.id_entries_in_last_hs_period_client_utilization,
+            );
+            fmt.field(
+                "id_entries_in_last_hs_period_server",
+                &self.id_entries_in_last_hs_period_server,
+            );
+            fmt.field(
+                "id_entries_in_last_hs_period_server_utilization",
+                &self.id_entries_in_last_hs_period_server_utilization,
+            );
+            fmt.field(
                 "id_entries_in_last_hs_period_utilization",
                 &self.id_entries_in_last_hs_period_utilization,
             );
@@ -2751,6 +2779,8 @@ pub mod api {
                 &self.handshake_requests_skipped,
             );
             fmt.field("handshake_lock_duration", &self.handshake_lock_duration);
+            fmt.field("entries_inserted", &self.entries_inserted);
+            fmt.field("entries_journaled", &self.entries_journaled);
             fmt.field("duration", &self.duration);
             fmt.finish()
         }
@@ -2913,6 +2943,9 @@ pub mod api {
         #[non_exhaustive]
         /// A newer entry is replacing this one, so we're retiring these.
         Retiring {},
+        #[non_exhaustive]
+        /// The local endpoint that created this entry was dropped.
+        LocalEndpointDropped {},
     }
     impl aggregate::AsVariant for EvictionReason {
         const VARIANTS: &'static [aggregate::info::Variant] = &[
@@ -2931,6 +2964,11 @@ pub mod api {
                 id: 2usize,
             }
             .build(),
+            aggregate::info::variant::Builder {
+                name: aggregate::info::Str::new("LOCAL_ENDPOINT_DROPPED\0"),
+                id: 3usize,
+            }
+            .build(),
         ];
         #[inline]
         fn variant_idx(&self) -> usize {
@@ -2938,6 +2976,7 @@ pub mod api {
                 Self::Capacity { .. } => 0usize,
                 Self::UnknownPathSecret { .. } => 1usize,
                 Self::Retiring { .. } => 2usize,
+                Self::LocalEndpointDropped { .. } => 3usize,
             }
         }
     }
@@ -4800,10 +4839,16 @@ pub mod tracing {
                 address_entries_utilization,
                 address_entries_initial_utilization,
                 id_entries_in_last_hs_period,
+                id_entries_in_last_hs_period_client,
+                id_entries_in_last_hs_period_client_utilization,
+                id_entries_in_last_hs_period_server,
+                id_entries_in_last_hs_period_server_utilization,
                 id_entries_in_last_hs_period_utilization,
                 handshake_requests,
                 handshake_requests_skipped,
                 handshake_lock_duration,
+                entries_inserted,
+                entries_journaled,
                 duration,
             } = event;
             tracing::event!(
@@ -4827,13 +4872,23 @@ pub mod tracing {
                 tracing::field::debug(address_entries_initial_utilization),
                 id_entries_in_last_hs_period =
                 tracing::field::debug(id_entries_in_last_hs_period),
+                id_entries_in_last_hs_period_client =
+                tracing::field::debug(id_entries_in_last_hs_period_client),
+                id_entries_in_last_hs_period_client_utilization =
+                tracing::field::debug(id_entries_in_last_hs_period_client_utilization),
+                id_entries_in_last_hs_period_server =
+                tracing::field::debug(id_entries_in_last_hs_period_server),
+                id_entries_in_last_hs_period_server_utilization =
+                tracing::field::debug(id_entries_in_last_hs_period_server_utilization),
                 id_entries_in_last_hs_period_utilization =
                 tracing::field::debug(id_entries_in_last_hs_period_utilization),
                 handshake_requests = tracing::field::debug(handshake_requests),
                 handshake_requests_skipped =
                 tracing::field::debug(handshake_requests_skipped),
                 handshake_lock_duration = tracing::field::debug(handshake_lock_duration),
-                duration = tracing::field::debug(duration) }
+                entries_inserted = tracing::field::debug(entries_inserted),
+                entries_journaled = tracing::field::debug(entries_journaled), duration =
+                tracing::field::debug(duration) }
             );
         }
         #[inline]
@@ -7417,6 +7472,14 @@ pub mod builder {
         /// The number of Path Secret ID entries created within the last rehandshake period (usually 24
         /// hours)
         pub id_entries_in_last_hs_period: usize,
+        /// The number of Path Secret ID entries created as a client within the last rehandshake period
+        pub id_entries_in_last_hs_period_client: usize,
+        /// The percentage of cache capacity occupied by recent client Path Secret ID entries
+        pub id_entries_in_last_hs_period_client_utilization: f32,
+        /// The number of Path Secret ID entries created as a server within the last rehandshake period
+        pub id_entries_in_last_hs_period_server: usize,
+        /// The percentage of cache capacity occupied by recent server Path Secret ID entries
+        pub id_entries_in_last_hs_period_server_utilization: f32,
         /// The utilization percentage of Path Secret ID entries created within the last rehandshake
         /// period (usually 24 hours)
         pub id_entries_in_last_hs_period_utilization: f32,
@@ -7428,6 +7491,10 @@ pub mod builder {
         pub handshake_requests_skipped: usize,
         /// How long we kept the handshake lock held (this blocks completing handshakes).
         pub handshake_lock_duration: core::time::Duration,
+        /// Entries inserted since the previous cycle, or zero unless this cycle journaled
+        pub entries_inserted: u64,
+        /// Entries handed to the entry consumer, or zero unless this cycle journaled
+        pub entries_journaled: u64,
         /// Total duration of a cycle.
         pub duration: core::time::Duration,
     }
@@ -7448,10 +7515,16 @@ pub mod builder {
                 address_entries_utilization,
                 address_entries_initial_utilization,
                 id_entries_in_last_hs_period,
+                id_entries_in_last_hs_period_client,
+                id_entries_in_last_hs_period_client_utilization,
+                id_entries_in_last_hs_period_server,
+                id_entries_in_last_hs_period_server_utilization,
                 id_entries_in_last_hs_period_utilization,
                 handshake_requests,
                 handshake_requests_skipped,
                 handshake_lock_duration,
+                entries_inserted,
+                entries_journaled,
                 duration,
             } = self;
             api::PathSecretMapCleanerCycled {
@@ -7469,11 +7542,21 @@ pub mod builder {
                 address_entries_initial_utilization: address_entries_initial_utilization
                     .into_event(),
                 id_entries_in_last_hs_period: id_entries_in_last_hs_period.into_event(),
+                id_entries_in_last_hs_period_client: id_entries_in_last_hs_period_client
+                    .into_event(),
+                id_entries_in_last_hs_period_client_utilization:
+                    id_entries_in_last_hs_period_client_utilization.into_event(),
+                id_entries_in_last_hs_period_server: id_entries_in_last_hs_period_server
+                    .into_event(),
+                id_entries_in_last_hs_period_server_utilization:
+                    id_entries_in_last_hs_period_server_utilization.into_event(),
                 id_entries_in_last_hs_period_utilization: id_entries_in_last_hs_period_utilization
                     .into_event(),
                 handshake_requests: handshake_requests.into_event(),
                 handshake_requests_skipped: handshake_requests_skipped.into_event(),
                 handshake_lock_duration: handshake_lock_duration.into_event(),
+                entries_inserted: entries_inserted.into_event(),
+                entries_journaled: entries_journaled.into_event(),
                 duration: duration.into_event(),
             }
         }
@@ -7599,6 +7682,8 @@ pub mod builder {
         UnknownPathSecret,
         /// A newer entry is replacing this one, so we're retiring these.
         Retiring,
+        /// The local endpoint that created this entry was dropped.
+        LocalEndpointDropped,
     }
     impl IntoEvent<api::EvictionReason> for EvictionReason {
         #[inline]
@@ -7608,6 +7693,7 @@ pub mod builder {
                 Self::Capacity => Capacity {},
                 Self::UnknownPathSecret => UnknownPathSecret {},
                 Self::Retiring => Retiring {},
+                Self::LocalEndpointDropped => LocalEndpointDropped {},
             }
         }
     }

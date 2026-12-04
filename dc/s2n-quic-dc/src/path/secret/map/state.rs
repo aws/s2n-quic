@@ -2,8 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    cleaner::Cleaner, disk, proactive_unknown_path_secret, stateless_reset, ApplicationData,
-    ApplicationDataError, DiskEntry, Entry, HandshakeProbeOutcome, SendStats, Store,
+    cleaner::Cleaner,
+    collector::EntryConsumer,
+    disk,
+    local_endpoint::LocalEndpoints,
+    persist::{InsertPersistedError, RestoreParams},
+    proactive_unknown_path_secret, stateless_reset, ApplicationData, ApplicationDataError,
+    DiskEntry, Entry, HandshakeProbeOutcome, LocalEndpointId, RequestHandshake, SendStats, Store,
 };
 use crate::{
     credentials::{Credentials, Id},
@@ -24,7 +29,10 @@ use std::{
     hash::BuildHasher,
     mem::ManuallyDrop,
     net::SocketAddr,
-    sync::{Arc, Mutex, RwLock, Weak},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, RwLock, Weak,
+    },
     time::Duration,
 };
 use tokio::task::JoinHandle;
@@ -67,6 +75,9 @@ where
     clock: Option<C>,
     subscriber: Option<S>,
     serializer: Option<disk::Serializer>,
+    entry_consumer: Option<Arc<dyn EntryConsumer>>,
+    entries: Vec<Arc<Entry>>,
+    spawn_cleaner: bool,
 }
 
 impl<C, S> StateBuilder<C, S>
@@ -82,6 +93,9 @@ where
             clock: None,
             subscriber: None,
             serializer: None,
+            entry_consumer: None,
+            entries: Vec::new(),
+            spawn_cleaner: true,
         }
     }
 
@@ -111,6 +125,9 @@ where
             signer: self.signer,
             capacity: self.capacity,
             serializer: self.serializer,
+            entry_consumer: self.entry_consumer,
+            entries: self.entries,
+            spawn_cleaner: self.spawn_cleaner,
         }
     }
 
@@ -122,6 +139,9 @@ where
             signer: self.signer,
             capacity: self.capacity,
             serializer: self.serializer,
+            entry_consumer: self.entry_consumer,
+            entries: self.entries,
+            spawn_cleaner: self.spawn_cleaner,
         }
     }
 
@@ -132,6 +152,22 @@ where
     /// cleaner serializes the map periodically (jittered within the period).
     pub fn with_serializer(mut self, serializer: disk::Serializer) -> Self {
         self.serializer = Some(serializer);
+        self
+    }
+
+    pub fn with_entry_consumer(mut self, consumer: Arc<dyn EntryConsumer>) -> Self {
+        self.entry_consumer = Some(consumer);
+        self
+    }
+
+    pub fn with_entries(mut self, entries: Vec<Arc<Entry>>) -> Self {
+        self.entries = entries;
+        self
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub fn without_cleaner_thread(mut self) -> Self {
+        self.spawn_cleaner = false;
         self
     }
 
@@ -150,6 +186,9 @@ where
             clock,
             subscriber,
             self.serializer,
+            self.entry_consumer,
+            self.entries,
+            self.spawn_cleaner,
         )
         .map_err(StateBuilderError::Io)
     }
@@ -371,6 +410,20 @@ impl IdMap {
         entry.to_hash()
     }
 
+    pub(crate) fn insert_no_events(&self, entry: Arc<Entry>) -> Option<Arc<Entry>> {
+        let hash = self.hash(&entry);
+        let mut map = self.0.write();
+        match map.entry(hash, |other| other.id() == entry.id(), |e| self.hash(e)) {
+            hashbrown::hash_table::Entry::Occupied(mut o) => {
+                Some(std::mem::replace(o.get_mut(), entry))
+            }
+            hashbrown::hash_table::Entry::Vacant(v) => {
+                v.insert(entry);
+                None
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn contains_key(&self, id: &Id) -> bool {
         let hash = self.hash_key(id);
@@ -434,17 +487,18 @@ where
     // FIXME: This will get replaced with sending on a handshake socket associated with the map.
     pub(super) control_socket: Option<Arc<std::net::UdpSocket>>,
 
-    #[allow(clippy::type_complexity)]
-    pub(super) request_handshake: RwLock<
-        Option<Box<dyn Fn(SocketAddr, HandshakeReason) -> Option<JoinHandle<()>> + Send + Sync>>,
-    >,
-
     cleaner: Cleaner,
+
+    local_endpoints: LocalEndpoints,
 
     // If set, configures on-disk serialization of the map. Used both for ad-hoc serialization
     // (via `serialize_to_disk`) and, when the serializer has background serialization enabled,
     // periodic serialization driven by the cleaner.
     pub(super) serializer: Option<disk::Serializer>,
+
+    pub(super) entry_consumer: Option<Arc<dyn EntryConsumer>>,
+
+    cumulative_entry_counter: AtomicU64,
 
     // Avoids allocating/deallocating on each cleaner run.
     // We use a PeerMap to save memory -- an Arc is 8 bytes, SocketAddr is 32 bytes.
@@ -553,6 +607,9 @@ where
         clock: C,
         subscriber: S,
         serializer: Option<disk::Serializer>,
+        entry_consumer: Option<Arc<dyn EntryConsumer>>,
+        entries: Vec<Arc<Entry>>,
+        spawn_cleaner: bool,
     ) -> std::io::Result<Arc<Self>> {
         let control_socket = control_socket();
 
@@ -572,6 +629,8 @@ where
             cleaner_peer_seen: Default::default(),
             cleaner: Cleaner::new(),
             serializer,
+            entry_consumer,
+            cumulative_entry_counter: AtomicU64::new(0),
             rehandshake: Mutex::new(super::rehandshake::RehandshakeState::new(
                 rehandshake_period,
             )?),
@@ -580,7 +639,7 @@ where
             init_time,
             clock,
             subscriber,
-            request_handshake: RwLock::new(None),
+            local_endpoints: Default::default(),
             mk_application_data: RwLock::new(None),
             application_data_serializer: RwLock::new(None),
         };
@@ -606,13 +665,50 @@ where
 
         let state = Arc::new(state);
 
-        state.cleaner.spawn_thread(state.clone())?;
+        state.populate_restored(entries);
+
+        if spawn_cleaner {
+            state.cleaner.spawn_thread(state.clone())?;
+        }
 
         state
             .subscriber()
             .on_path_secret_map_initialized(event::builder::PathSecretMapInitialized { capacity });
 
         Ok(state)
+    }
+
+    /// Inserts entries restored from persistence into a not-yet-live map.
+    fn populate_restored(&self, mut entries: Vec<Arc<Entry>>) {
+        if entries.is_empty() {
+            return;
+        }
+
+        if entries.len() > self.max_capacity {
+            let excess = entries.len() - self.max_capacity;
+            entries.drain(..excess);
+        }
+
+        let mut queue = self
+            .eviction_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        for entry in entries {
+            queue.push_back(Arc::downgrade(&entry));
+
+            let same = self.ids.insert_no_events(entry.clone());
+            debug_assert!(
+                same.is_none(),
+                "restored entries must have unique credential ids"
+            );
+
+            let _prev = self.peers.insert_no_events(entry);
+        }
+    }
+
+    pub(super) fn cumulative_entry_counter(&self) -> u64 {
+        self.cumulative_entry_counter.load(Ordering::Relaxed)
     }
 
     /// Serializes the current map to disk using the configured [`disk::Serializer`].
@@ -722,9 +818,10 @@ where
 
     pub fn request_handshake(
         &self,
-        peer: SocketAddr,
+        entry: &Arc<Entry>,
         reason: event::builder::HandshakeReason,
     ) -> Option<JoinHandle<()>> {
+        let peer = *entry.peer();
         self.subscriber()
             .on_path_secret_map_background_handshake_requested(
                 event::builder::PathSecretMapBackgroundHandshakeRequested {
@@ -733,33 +830,18 @@ where
                 },
             );
 
-        // Normally we'd expect callers to use the Subscriber to register interest in this, but the
-        // Map is typically created *before* the s2n_quic::Client with the dc provider registered.
-        //
-        // Users of the state tracker typically register the callback when creating a new s2n-quic
-        // client to handshake into this map.
-        if let Some(callback) = self
-            .request_handshake
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_deref()
-        {
-            // The callback feeds the handshake queue, which also counts user-initiated
-            // handshakes, so widen to the full set here.
-            return (callback)(peer, HandshakeReason::from(reason));
-        }
-        None
-    }
+        let Some(callback) = self.local_endpoints.get(entry.initiated_by()?) else {
+            // No endpoints are registered: evict, unless this is a periodic refresh of a still-valid
+            // secret.
+            if !matches!(reason, event::builder::HandshakeReason::Periodic) {
+                self.evict(entry, event::builder::EvictionReason::LocalEndpointDropped);
+            }
+            return None;
+        };
 
-    fn register_request_handshake(
-        &self,
-        cb: Box<dyn Fn(SocketAddr, HandshakeReason) -> Option<JoinHandle<()>> + Send + Sync>,
-    ) {
-        // FIXME: Maybe panic if already initialized?
-        *self
-            .request_handshake
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = Some(cb);
+        // The callback feeds the handshake queue, which also counts user-initiated handshakes, so
+        // widen to the full set here.
+        (callback)(peer, HandshakeReason::from(reason))
     }
 
     pub fn cleaner(&self) -> &Cleaner {
@@ -861,6 +943,9 @@ where
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
 
+            self.cumulative_entry_counter
+                .fetch_add(1, Ordering::Relaxed);
+
             queue.push_back(Arc::downgrade(&entry));
 
             // We went beyond queue limit, need to prune some entries.
@@ -927,20 +1012,70 @@ where
             });
     }
 
-    fn register_request_handshake(
+    fn insert_persisted(
         &self,
-        cb: Box<dyn Fn(SocketAddr, HandshakeReason) -> Option<JoinHandle<()>> + Send + Sync>,
-    ) {
-        self.register_request_handshake(cb);
+        bytes: &[u8],
+        application_data: Option<ApplicationData>,
+        params: &RestoreParams,
+    ) -> Result<Arc<Entry>, InsertPersistedError> {
+        let entry = Arc::new(Entry::restore(bytes, application_data, params)?);
+        let id = *entry.id();
+
+        if self.ids.get(id).is_some() {
+            return Err(InsertPersistedError::DuplicateCredentialId);
+        }
+
+        let same = self.ids().insert(entry.clone());
+        debug_assert!(
+            same.is_none(),
+            "duplicate credential id slipped past the pre-check"
+        );
+
+        {
+            let mut queue = self
+                .eviction_queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+
+            queue.push_back(Arc::downgrade(&entry));
+
+            if queue.len() > self.max_capacity {
+                #[expect(
+                    clippy::unwrap_used,
+                    reason = "queue is non-empty here because its length was just checked to exceed max_capacity"
+                )]
+                let element = queue.pop_front().unwrap();
+                drop(queue);
+
+                if let Some(evicted) = element.upgrade() {
+                    self.evict(&evicted, event::builder::EvictionReason::Capacity);
+                }
+            }
+        }
+
+        let _prev = self.peers().insert(entry.clone());
+
+        Ok(entry)
+    }
+
+    fn register_local_endpoint(
+        &self,
+        rehandshake_callback: Arc<RequestHandshake>,
+    ) -> LocalEndpointId {
+        self.local_endpoints.register(rehandshake_callback)
+    }
+
+    fn unregister_local_endpoint(&self, id: LocalEndpointId) {
+        self.local_endpoints.unregister(id);
     }
 
     fn request_handshake(
         &self,
-        peer: SocketAddr,
+        entry: &Arc<Entry>,
         reason: event::builder::HandshakeReason,
     ) -> Option<JoinHandle<()>> {
         // Resolves to the inherent method on `State`, which the cleaner also uses.
-        State::request_handshake(self, peer, reason)
+        State::request_handshake(self, entry, reason)
     }
 
     #[allow(clippy::type_complexity)]
@@ -1117,7 +1252,7 @@ where
             // FIXME: Adjust our tests to backdate/forward date entries instead?
             && (cfg!(test) || entry.age() > Duration::from_secs(10));
         let scheduled_handshake = self
-            .request_handshake(*entry.peer(), event::builder::HandshakeReason::Remote)
+            .request_handshake(&entry, event::builder::HandshakeReason::Remote)
             .is_some();
 
         self.subscriber().on_unknown_path_secret_packet_accepted(
@@ -1241,7 +1376,7 @@ where
         //
         // Handshaking will be rate limited per destination peer (and at least
         // de-duplicated).
-        self.request_handshake(*entry.peer(), event::builder::HandshakeReason::Remote);
+        self.request_handshake(&entry, event::builder::HandshakeReason::Remote);
 
         Some(packet)
     }
@@ -1392,9 +1527,14 @@ where
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     fn test_stop_cleaner(&self) {
         self.cleaner.stop();
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    fn run_cleaner_once(&self) {
+        self.cleaner.clean(self, super::cleaner::EVICTION_CYCLES);
     }
 
     fn application_data(
