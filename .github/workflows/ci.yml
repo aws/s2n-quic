@@ -172,6 +172,20 @@ jobs:
             cd $GITHUB_WORKSPACE
           done
 
+      - name: Check for remaining clippy lints
+        id: check_remaining
+        if: steps.should_fix.outputs.SHOULD_FIX == 'true'
+        run: |
+          HAS_REMAINING_LINTS=false
+          WORKSPACES=$(echo '${{ needs.env.outputs.workspaces }}' | jq -r '.[]')
+          for workspace in $WORKSPACES; do
+            echo "Checking for remaining clippy lints in $workspace"
+            cd "$workspace"
+            cargo clippy --all-features --all-targets --workspace -- -D warnings || HAS_REMAINING_LINTS=true
+            cd "$GITHUB_WORKSPACE"
+          done
+          echo "HAS_REMAINING_LINTS=$HAS_REMAINING_LINTS" >> "$GITHUB_OUTPUT"
+
       - name: Create clippy pull request
         if: steps.should_fix.outputs.SHOULD_FIX == 'true'
         uses: peter-evans/create-pull-request@v8
@@ -185,6 +199,10 @@ jobs:
 
             ### Testing:
             CI clippy test should pass.
+
+      - name: Fail if clippy lints remain
+        if: steps.should_fix.outputs.SHOULD_FIX == 'true' && steps.check_remaining.outputs.HAS_REMAINING_LINTS == 'true'
+        run: exit 1
 
   udeps:
     runs-on: ubuntu-latest
