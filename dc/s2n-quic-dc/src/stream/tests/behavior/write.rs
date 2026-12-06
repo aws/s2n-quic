@@ -195,11 +195,18 @@ async fn large_write_test() {
 
     let large_message = vec![42u8; crate::stream::MAX_DATAGRAM_SIZE];
 
-    client.write_all(&large_message).await.unwrap();
-    client.shutdown().await.unwrap();
+    let write = async {
+        client.write_all(&large_message).await.unwrap();
+        client.shutdown().await.unwrap();
+    };
 
-    let mut buffer = vec![];
-    server.read_to_end(&mut buffer).await.unwrap();
+    let read = async {
+        let mut buffer = vec![];
+        server.read_to_end(&mut buffer).await.unwrap();
+        buffer
+    };
+
+    let ((), buffer) = tokio::join!(write, read);
 
     assert_eq!(buffer, large_message);
 }
