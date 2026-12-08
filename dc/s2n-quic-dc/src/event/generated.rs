@@ -2002,6 +2002,24 @@ pub mod api {
     }
     #[derive(Clone, Debug)]
     #[non_exhaustive]
+    /// Emitted when the TLS exporter becomes ready for a handshake whose TLS work was offloaded
+    /// to a separate thread
+    pub struct DcTlsOffloadHandshake {
+        pub endpoint_type: EndpointType,
+    }
+    #[cfg(any(test, feature = "testing"))]
+    impl crate::event::snapshot::Fmt for DcTlsOffloadHandshake {
+        fn fmt(&self, fmt: &mut core::fmt::Formatter) -> core::fmt::Result {
+            let mut fmt = fmt.debug_struct("DcTlsOffloadHandshake");
+            fmt.field("endpoint_type", &self.endpoint_type);
+            fmt.finish()
+        }
+    }
+    impl Event for DcTlsOffloadHandshake {
+        const NAME: &'static str = "dc:tls_offload_handshake";
+    }
+    #[derive(Clone, Debug)]
+    #[non_exhaustive]
     pub enum HandshakeProbeOutcome {
         #[non_exhaustive]
         Responsive {},
@@ -4275,6 +4293,20 @@ pub mod tracing {
                 peer_address = tracing::field::debug(peer_address), latency =
                 tracing::field::debug(latency), outcome = tracing::field::debug(outcome)
                 }
+            );
+        }
+        #[inline]
+        fn on_dc_tls_offload_handshake(
+            &self,
+            meta: &api::EndpointMeta,
+            event: &api::DcTlsOffloadHandshake,
+        ) {
+            let parent = self.parent(meta);
+            let api::DcTlsOffloadHandshake { endpoint_type } = event;
+            tracing::event!(
+                target : "dc_tls_offload_handshake", parent : parent,
+                tracing::Level::DEBUG, { endpoint_type =
+                tracing::field::debug(endpoint_type) }
             );
         }
         #[inline]
@@ -6785,6 +6817,21 @@ pub mod builder {
         }
     }
     #[derive(Clone, Debug)]
+    /// Emitted when the TLS exporter becomes ready for a handshake whose TLS work was offloaded
+    /// to a separate thread
+    pub struct DcTlsOffloadHandshake {
+        pub endpoint_type: EndpointType,
+    }
+    impl IntoEvent<api::DcTlsOffloadHandshake> for DcTlsOffloadHandshake {
+        #[inline]
+        fn into_event(self) -> api::DcTlsOffloadHandshake {
+            let DcTlsOffloadHandshake { endpoint_type } = self;
+            api::DcTlsOffloadHandshake {
+                endpoint_type: endpoint_type.into_event(),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
     pub enum HandshakeProbeOutcome {
         Responsive,
         Unresponsive,
@@ -8465,6 +8512,16 @@ mod traits {
             let _ = meta;
             let _ = event;
         }
+        ///Called when the `DcTlsOffloadHandshake` event is triggered
+        #[inline]
+        fn on_dc_tls_offload_handshake(
+            &self,
+            meta: &api::EndpointMeta,
+            event: &api::DcTlsOffloadHandshake,
+        ) {
+            let _ = meta;
+            let _ = event;
+        }
         ///Called when the `PathSecretMapInitialized` event is triggered
         #[inline]
         fn on_path_secret_map_initialized(
@@ -9430,6 +9487,14 @@ mod traits {
             self.as_ref().on_dc_handshake_probe(meta, event);
         }
         #[inline]
+        fn on_dc_tls_offload_handshake(
+            &self,
+            meta: &api::EndpointMeta,
+            event: &api::DcTlsOffloadHandshake,
+        ) {
+            self.as_ref().on_dc_tls_offload_handshake(meta, event);
+        }
+        #[inline]
         fn on_path_secret_map_initialized(
             &self,
             meta: &api::EndpointMeta,
@@ -10376,6 +10441,15 @@ mod traits {
             (self.1).on_dc_handshake_probe(meta, event);
         }
         #[inline]
+        fn on_dc_tls_offload_handshake(
+            &self,
+            meta: &api::EndpointMeta,
+            event: &api::DcTlsOffloadHandshake,
+        ) {
+            (self.0).on_dc_tls_offload_handshake(meta, event);
+            (self.1).on_dc_tls_offload_handshake(meta, event);
+        }
+        #[inline]
         fn on_path_secret_map_initialized(
             &self,
             meta: &api::EndpointMeta,
@@ -10800,6 +10874,8 @@ mod traits {
         fn on_dc_connection_timeout(&self, event: builder::DcConnectionTimeout);
         ///Publishes a `DcHandshakeProbe` event to the publisher's subscriber
         fn on_dc_handshake_probe(&self, event: builder::DcHandshakeProbe);
+        ///Publishes a `DcTlsOffloadHandshake` event to the publisher's subscriber
+        fn on_dc_tls_offload_handshake(&self, event: builder::DcTlsOffloadHandshake);
         ///Publishes a `PathSecretMapInitialized` event to the publisher's subscriber
         fn on_path_secret_map_initialized(&self, event: builder::PathSecretMapInitialized);
         ///Publishes a `PathSecretMapUninitialized` event to the publisher's subscriber
@@ -11172,6 +11248,13 @@ mod traits {
         fn on_dc_handshake_probe(&self, event: builder::DcHandshakeProbe) {
             let event = event.into_event();
             self.subscriber.on_dc_handshake_probe(&self.meta, &event);
+            self.subscriber.on_event(&self.meta, &event);
+        }
+        #[inline]
+        fn on_dc_tls_offload_handshake(&self, event: builder::DcTlsOffloadHandshake) {
+            let event = event.into_event();
+            self.subscriber
+                .on_dc_tls_offload_handshake(&self.meta, &event);
             self.subscriber.on_event(&self.meta, &event);
         }
         #[inline]
@@ -11943,6 +12026,7 @@ pub mod testing {
             pub endpoint_initialized: AtomicU64,
             pub dc_connection_timeout: AtomicU64,
             pub dc_handshake_probe: AtomicU64,
+            pub dc_tls_offload_handshake: AtomicU64,
             pub path_secret_map_initialized: AtomicU64,
             pub path_secret_map_uninitialized: AtomicU64,
             pub path_secret_map_background_handshake_requested: AtomicU64,
@@ -12043,6 +12127,7 @@ pub mod testing {
                     endpoint_initialized: AtomicU64::new(0),
                     dc_connection_timeout: AtomicU64::new(0),
                     dc_handshake_probe: AtomicU64::new(0),
+                    dc_tls_offload_handshake: AtomicU64::new(0),
                     path_secret_map_initialized: AtomicU64::new(0),
                     path_secret_map_uninitialized: AtomicU64::new(0),
                     path_secret_map_background_handshake_requested: AtomicU64::new(0),
@@ -12465,6 +12550,18 @@ pub mod testing {
                 event: &api::DcHandshakeProbe,
             ) {
                 self.dc_handshake_probe.fetch_add(1, Ordering::Relaxed);
+                let meta = crate::event::snapshot::Fmt::to_snapshot(meta);
+                let event = crate::event::snapshot::Fmt::to_snapshot(event);
+                let out = format!("{meta:?} {event:?}");
+                self.output.lock().unwrap().push(out);
+            }
+            fn on_dc_tls_offload_handshake(
+                &self,
+                meta: &api::EndpointMeta,
+                event: &api::DcTlsOffloadHandshake,
+            ) {
+                self.dc_tls_offload_handshake
+                    .fetch_add(1, Ordering::Relaxed);
                 let meta = crate::event::snapshot::Fmt::to_snapshot(meta);
                 let event = crate::event::snapshot::Fmt::to_snapshot(event);
                 let out = format!("{meta:?} {event:?}");
@@ -12968,6 +13065,7 @@ pub mod testing {
         pub endpoint_initialized: AtomicU64,
         pub dc_connection_timeout: AtomicU64,
         pub dc_handshake_probe: AtomicU64,
+        pub dc_tls_offload_handshake: AtomicU64,
         pub path_secret_map_initialized: AtomicU64,
         pub path_secret_map_uninitialized: AtomicU64,
         pub path_secret_map_background_handshake_requested: AtomicU64,
@@ -13101,6 +13199,7 @@ pub mod testing {
                 endpoint_initialized: AtomicU64::new(0),
                 dc_connection_timeout: AtomicU64::new(0),
                 dc_handshake_probe: AtomicU64::new(0),
+                dc_tls_offload_handshake: AtomicU64::new(0),
                 path_secret_map_initialized: AtomicU64::new(0),
                 path_secret_map_uninitialized: AtomicU64::new(0),
                 path_secret_map_background_handshake_requested: AtomicU64::new(0),
@@ -13993,6 +14092,18 @@ pub mod testing {
             let out = format!("{meta:?} {event:?}");
             self.output.lock().unwrap().push(out);
         }
+        fn on_dc_tls_offload_handshake(
+            &self,
+            meta: &api::EndpointMeta,
+            event: &api::DcTlsOffloadHandshake,
+        ) {
+            self.dc_tls_offload_handshake
+                .fetch_add(1, Ordering::Relaxed);
+            let meta = crate::event::snapshot::Fmt::to_snapshot(meta);
+            let event = crate::event::snapshot::Fmt::to_snapshot(event);
+            let out = format!("{meta:?} {event:?}");
+            self.output.lock().unwrap().push(out);
+        }
         fn on_path_secret_map_initialized(
             &self,
             meta: &api::EndpointMeta,
@@ -14490,6 +14601,7 @@ pub mod testing {
         pub endpoint_initialized: AtomicU64,
         pub dc_connection_timeout: AtomicU64,
         pub dc_handshake_probe: AtomicU64,
+        pub dc_tls_offload_handshake: AtomicU64,
         pub path_secret_map_initialized: AtomicU64,
         pub path_secret_map_uninitialized: AtomicU64,
         pub path_secret_map_background_handshake_requested: AtomicU64,
@@ -14613,6 +14725,7 @@ pub mod testing {
                 endpoint_initialized: AtomicU64::new(0),
                 dc_connection_timeout: AtomicU64::new(0),
                 dc_handshake_probe: AtomicU64::new(0),
+                dc_tls_offload_handshake: AtomicU64::new(0),
                 path_secret_map_initialized: AtomicU64::new(0),
                 path_secret_map_uninitialized: AtomicU64::new(0),
                 path_secret_map_background_handshake_requested: AtomicU64::new(0),
@@ -14918,6 +15031,14 @@ pub mod testing {
         }
         fn on_dc_handshake_probe(&self, event: builder::DcHandshakeProbe) {
             self.dc_handshake_probe.fetch_add(1, Ordering::Relaxed);
+            let event = event.into_event();
+            let event = crate::event::snapshot::Fmt::to_snapshot(&event);
+            let out = format!("{event:?}");
+            self.output.lock().unwrap().push(out);
+        }
+        fn on_dc_tls_offload_handshake(&self, event: builder::DcTlsOffloadHandshake) {
+            self.dc_tls_offload_handshake
+                .fetch_add(1, Ordering::Relaxed);
             let event = event.into_event();
             let event = crate::event::snapshot::Fmt::to_snapshot(&event);
             let out = format!("{event:?}");

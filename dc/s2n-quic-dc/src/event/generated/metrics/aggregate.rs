@@ -255,6 +255,8 @@ mod id {
         DC_HANDSHAKE_PROBE__PEER_ADDRESS__PROTOCOL,
         DC_HANDSHAKE_PROBE__LATENCY,
         DC_HANDSHAKE_PROBE__OUTCOME,
+        DC_TLS_OFFLOAD_HANDSHAKE,
+        DC_TLS_OFFLOAD_HANDSHAKE__ENDPOINT_TYPE,
         PATH_SECRET_MAP_INITIALIZED,
         PATH_SECRET_MAP_INITIALIZED__CAPACITY,
         PATH_SECRET_MAP_UNINITIALIZED,
@@ -762,6 +764,9 @@ mod id {
         InfoId::DC_HANDSHAKE_PROBE__PEER_ADDRESS__PROTOCOL as usize;
     pub const DC_HANDSHAKE_PROBE__LATENCY: usize = InfoId::DC_HANDSHAKE_PROBE__LATENCY as usize;
     pub const DC_HANDSHAKE_PROBE__OUTCOME: usize = InfoId::DC_HANDSHAKE_PROBE__OUTCOME as usize;
+    pub const DC_TLS_OFFLOAD_HANDSHAKE: usize = InfoId::DC_TLS_OFFLOAD_HANDSHAKE as usize;
+    pub const DC_TLS_OFFLOAD_HANDSHAKE__ENDPOINT_TYPE: usize =
+        InfoId::DC_TLS_OFFLOAD_HANDSHAKE__ENDPOINT_TYPE as usize;
     pub const PATH_SECRET_MAP_INITIALIZED: usize = InfoId::PATH_SECRET_MAP_INITIALIZED as usize;
     pub const PATH_SECRET_MAP_INITIALIZED__CAPACITY: usize =
         InfoId::PATH_SECRET_MAP_INITIALIZED__CAPACITY as usize;
@@ -1062,6 +1067,7 @@ mod id {
         COUNTERS_ENDPOINT_INITIALIZED,
         COUNTERS_DC_CONNECTION_TIMEOUT,
         COUNTERS_DC_HANDSHAKE_PROBE,
+        COUNTERS_DC_TLS_OFFLOAD_HANDSHAKE,
         COUNTERS_PATH_SECRET_MAP_INITIALIZED,
         COUNTERS_PATH_SECRET_MAP_UNINITIALIZED,
         COUNTERS_PATH_SECRET_MAP_BACKGROUND_HANDSHAKE_REQUESTED,
@@ -1249,6 +1255,8 @@ mod id {
     pub const COUNTERS_DC_CONNECTION_TIMEOUT: usize =
         Counters::COUNTERS_DC_CONNECTION_TIMEOUT as usize;
     pub const COUNTERS_DC_HANDSHAKE_PROBE: usize = Counters::COUNTERS_DC_HANDSHAKE_PROBE as usize;
+    pub const COUNTERS_DC_TLS_OFFLOAD_HANDSHAKE: usize =
+        Counters::COUNTERS_DC_TLS_OFFLOAD_HANDSHAKE as usize;
     pub const COUNTERS_PATH_SECRET_MAP_INITIALIZED: usize =
         Counters::COUNTERS_PATH_SECRET_MAP_INITIALIZED as usize;
     pub const COUNTERS_PATH_SECRET_MAP_UNINITIALIZED: usize =
@@ -1426,6 +1434,7 @@ mod id {
         NOMINAL_COUNTERS_DC_CONNECTION_TIMEOUT__PEER_ADDRESS__PROTOCOL,
         NOMINAL_COUNTERS_DC_HANDSHAKE_PROBE__PEER_ADDRESS__PROTOCOL,
         NOMINAL_COUNTERS_DC_HANDSHAKE_PROBE__OUTCOME,
+        NOMINAL_COUNTERS_DC_TLS_OFFLOAD_HANDSHAKE__ENDPOINT_TYPE,
         NOMINAL_COUNTERS_PATH_SECRET_MAP_BACKGROUND_HANDSHAKE_REQUESTED__PEER_ADDRESS__PROTOCOL,
         NOMINAL_COUNTERS_PATH_SECRET_MAP_BACKGROUND_HANDSHAKE_REQUESTED__REASON,
         NOMINAL_COUNTERS_PATH_SECRET_MAP_ENTRY_INSERTED__PEER_ADDRESS__PROTOCOL,
@@ -1483,6 +1492,8 @@ mod id {
         NominalCounters::NOMINAL_COUNTERS_DC_HANDSHAKE_PROBE__PEER_ADDRESS__PROTOCOL as usize;
     pub const NOMINAL_COUNTERS_DC_HANDSHAKE_PROBE__OUTCOME: usize =
         NominalCounters::NOMINAL_COUNTERS_DC_HANDSHAKE_PROBE__OUTCOME as usize;
+    pub const NOMINAL_COUNTERS_DC_TLS_OFFLOAD_HANDSHAKE__ENDPOINT_TYPE: usize =
+        NominalCounters::NOMINAL_COUNTERS_DC_TLS_OFFLOAD_HANDSHAKE__ENDPOINT_TYPE as usize;
     pub const NOMINAL_COUNTERS_PATH_SECRET_MAP_BACKGROUND_HANDSHAKE_REQUESTED__PEER_ADDRESS__PROTOCOL: usize = NominalCounters::NOMINAL_COUNTERS_PATH_SECRET_MAP_BACKGROUND_HANDSHAKE_REQUESTED__PEER_ADDRESS__PROTOCOL
         as usize;
     pub const NOMINAL_COUNTERS_PATH_SECRET_MAP_BACKGROUND_HANDSHAKE_REQUESTED__REASON: usize =
@@ -2081,7 +2092,7 @@ mod id {
     pub const TIMERS_DC_HANDSHAKE_PROBE__LATENCY: usize =
         Timers::TIMERS_DC_HANDSHAKE_PROBE__LATENCY as usize;
 }
-static INFO: &[Info; 355usize] = &[
+static INFO: &[Info; 357usize] = &[
     info::Builder {
         id: id::ACCEPTOR_TCP_STARTED,
         name: Str::new("acceptor_tcp_started\0"),
@@ -3511,6 +3522,18 @@ static INFO: &[Info; 355usize] = &[
     }
     .build(),
     info::Builder {
+        id: id::DC_TLS_OFFLOAD_HANDSHAKE,
+        name: Str::new("dc_tls_offload_handshake\0"),
+        units: Units::None,
+    }
+    .build(),
+    info::Builder {
+        id: id::DC_TLS_OFFLOAD_HANDSHAKE__ENDPOINT_TYPE,
+        name: Str::new("dc_tls_offload_handshake.endpoint_type\0"),
+        units: Units::None,
+    }
+    .build(),
+    info::Builder {
         id: id::PATH_SECRET_MAP_INITIALIZED,
         name: Str::new("path_secret_map_initialized\0"),
         units: Units::None,
@@ -4254,13 +4277,13 @@ pub struct ConnectionContext {
 }
 pub struct Subscriber<R: Registry> {
     #[allow(dead_code)]
-    counters: Box<[R::Counter; 118usize]>,
+    counters: Box<[R::Counter; 119usize]>,
     #[allow(dead_code)]
     bool_counters: Box<[R::BoolCounter; 25usize]>,
     #[allow(dead_code)]
     nominal_counters: Box<[R::NominalCounter]>,
     #[allow(dead_code)]
-    nominal_counter_offsets: Box<[usize; 41usize]>,
+    nominal_counter_offsets: Box<[usize; 42usize]>,
     #[allow(dead_code)]
     measures: Box<[R::Measure; 141usize]>,
     #[allow(dead_code)]
@@ -4289,10 +4312,10 @@ impl<R: Registry> Subscriber<R> {
     #[allow(unused_mut)]
     #[inline]
     pub fn new(registry: R) -> Self {
-        let mut counters = Vec::with_capacity(118usize);
+        let mut counters = Vec::with_capacity(119usize);
         let mut bool_counters = Vec::with_capacity(25usize);
-        let mut nominal_counters = Vec::with_capacity(41usize);
-        let mut nominal_counter_offsets = Vec::with_capacity(41usize);
+        let mut nominal_counters = Vec::with_capacity(42usize);
+        let mut nominal_counter_offsets = Vec::with_capacity(42usize);
         let mut measures = Vec::with_capacity(141usize);
         let mut gauges = Vec::with_capacity(0usize);
         let mut timers = Vec::with_capacity(30usize);
@@ -4391,6 +4414,7 @@ impl<R: Registry> Subscriber<R> {
         counters.push(registry.register_counter(&INFO[id::ENDPOINT_INITIALIZED]));
         counters.push(registry.register_counter(&INFO[id::DC_CONNECTION_TIMEOUT]));
         counters.push(registry.register_counter(&INFO[id::DC_HANDSHAKE_PROBE]));
+        counters.push(registry.register_counter(&INFO[id::DC_TLS_OFFLOAD_HANDSHAKE]));
         counters.push(registry.register_counter(&INFO[id::PATH_SECRET_MAP_INITIALIZED]));
         counters.push(registry.register_counter(&INFO[id::PATH_SECRET_MAP_UNINITIALIZED]));
         counters.push(
@@ -4702,6 +4726,19 @@ impl<R: Registry> Subscriber<R> {
                             variant,
                         ),
                     );
+                    count += 1;
+                }
+                debug_assert_ne!(count, 0, "field type needs at least one variant");
+                nominal_counter_offsets.push(offset);
+            }
+            {
+                let offset = nominal_counters.len();
+                let mut count = 0;
+                for variant in <EndpointType as AsVariant>::VARIANTS.iter() {
+                    nominal_counters.push(registry.register_nominal_counter(
+                        &INFO[id::DC_TLS_OFFLOAD_HANDSHAKE__ENDPOINT_TYPE],
+                        variant,
+                    ));
                     count += 1;
                 }
                 debug_assert_ne!(count, 0, "field type needs at least one variant");
@@ -5619,6 +5656,9 @@ impl<R: Registry> Subscriber<R> {
                 id::COUNTERS_ENDPOINT_INITIALIZED => (&INFO[id::ENDPOINT_INITIALIZED], entry),
                 id::COUNTERS_DC_CONNECTION_TIMEOUT => (&INFO[id::DC_CONNECTION_TIMEOUT], entry),
                 id::COUNTERS_DC_HANDSHAKE_PROBE => (&INFO[id::DC_HANDSHAKE_PROBE], entry),
+                id::COUNTERS_DC_TLS_OFFLOAD_HANDSHAKE => {
+                    (&INFO[id::DC_TLS_OFFLOAD_HANDSHAKE], entry)
+                }
                 id::COUNTERS_PATH_SECRET_MAP_INITIALIZED => {
                     (&INFO[id::PATH_SECRET_MAP_INITIALIZED], entry)
                 }
@@ -6001,6 +6041,17 @@ impl<R: Registry> Subscriber<R> {
                         let entries = &self
                             .nominal_counters[offset..offset + variants.len()];
                         (&INFO[id::DC_HANDSHAKE_PROBE__OUTCOME], entries, variants)
+                    }
+                    id::NOMINAL_COUNTERS_DC_TLS_OFFLOAD_HANDSHAKE__ENDPOINT_TYPE => {
+                        let offset = *entry;
+                        let variants = <EndpointType as AsVariant>::VARIANTS;
+                        let entries = &self
+                            .nominal_counters[offset..offset + variants.len()];
+                        (
+                            &INFO[id::DC_TLS_OFFLOAD_HANDSHAKE__ENDPOINT_TYPE],
+                            entries,
+                            variants,
+                        )
                     }
                     id::NOMINAL_COUNTERS_PATH_SECRET_MAP_BACKGROUND_HANDSHAKE_REQUESTED__PEER_ADDRESS__PROTOCOL => {
                         let offset = *entry;
@@ -9146,6 +9197,27 @@ impl<R: Registry> event::Subscriber for Subscriber<R> {
             id::DC_HANDSHAKE_PROBE__OUTCOME,
             id::NOMINAL_COUNTERS_DC_HANDSHAKE_PROBE__OUTCOME,
             &event.outcome,
+        );
+        let _ = event;
+        let _ = meta;
+    }
+    #[inline]
+    fn on_dc_tls_offload_handshake(
+        &self,
+        meta: &api::EndpointMeta,
+        event: &api::DcTlsOffloadHandshake,
+    ) {
+        #[allow(unused_imports)]
+        use api::*;
+        self.count(
+            id::DC_TLS_OFFLOAD_HANDSHAKE,
+            id::COUNTERS_DC_TLS_OFFLOAD_HANDSHAKE,
+            1usize,
+        );
+        self.count_nominal(
+            id::DC_TLS_OFFLOAD_HANDSHAKE__ENDPOINT_TYPE,
+            id::NOMINAL_COUNTERS_DC_TLS_OFFLOAD_HANDSHAKE__ENDPOINT_TYPE,
+            &event.endpoint_type,
         );
         let _ = event;
         let _ = meta;

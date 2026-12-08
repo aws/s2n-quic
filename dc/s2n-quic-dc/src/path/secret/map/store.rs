@@ -219,6 +219,8 @@ pub trait Store: 'static + Send + Sync {
         outcome: HandshakeProbeOutcome,
     );
 
+    fn on_dc_tls_offload_handshake(&self, endpoint_type: s2n_quic_core::endpoint::Type);
+
     fn on_datagram_encrypt(&self, packet_len: usize);
 
     fn on_datagram_decrypt(&self, packet_len: usize);

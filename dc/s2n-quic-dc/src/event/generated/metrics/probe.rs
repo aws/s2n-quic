@@ -251,6 +251,8 @@ mod id {
         DC_HANDSHAKE_PROBE__PEER_ADDRESS__PROTOCOL,
         DC_HANDSHAKE_PROBE__LATENCY,
         DC_HANDSHAKE_PROBE__OUTCOME,
+        DC_TLS_OFFLOAD_HANDSHAKE,
+        DC_TLS_OFFLOAD_HANDSHAKE__ENDPOINT_TYPE,
         PATH_SECRET_MAP_INITIALIZED,
         PATH_SECRET_MAP_INITIALIZED__CAPACITY,
         PATH_SECRET_MAP_UNINITIALIZED,
@@ -758,6 +760,9 @@ mod id {
         InfoId::DC_HANDSHAKE_PROBE__PEER_ADDRESS__PROTOCOL as usize;
     pub const DC_HANDSHAKE_PROBE__LATENCY: usize = InfoId::DC_HANDSHAKE_PROBE__LATENCY as usize;
     pub const DC_HANDSHAKE_PROBE__OUTCOME: usize = InfoId::DC_HANDSHAKE_PROBE__OUTCOME as usize;
+    pub const DC_TLS_OFFLOAD_HANDSHAKE: usize = InfoId::DC_TLS_OFFLOAD_HANDSHAKE as usize;
+    pub const DC_TLS_OFFLOAD_HANDSHAKE__ENDPOINT_TYPE: usize =
+        InfoId::DC_TLS_OFFLOAD_HANDSHAKE__ENDPOINT_TYPE as usize;
     pub const PATH_SECRET_MAP_INITIALIZED: usize = InfoId::PATH_SECRET_MAP_INITIALIZED as usize;
     pub const PATH_SECRET_MAP_INITIALIZED__CAPACITY: usize =
         InfoId::PATH_SECRET_MAP_INITIALIZED__CAPACITY as usize;
@@ -1096,6 +1101,7 @@ mod counter {
                 id::ENDPOINT_INITIALIZED => Self(endpoint_initialized),
                 id::DC_CONNECTION_TIMEOUT => Self(dc_connection_timeout),
                 id::DC_HANDSHAKE_PROBE => Self(dc_handshake_probe),
+                id::DC_TLS_OFFLOAD_HANDSHAKE => Self(dc_tls_offload_handshake),
                 id::PATH_SECRET_MAP_INITIALIZED => Self(path_secret_map_initialized),
                 id::PATH_SECRET_MAP_UNINITIALIZED => Self(path_secret_map_uninitialized),
                 id::PATH_SECRET_MAP_BACKGROUND_HANDSHAKE_REQUESTED => {
@@ -1397,7 +1403,10 @@ mod counter {
             #[link_name =
         s2n_quic_dc__event__counter__dc_handshake_probe]
             fn dc_handshake_probe(value: u64);
-            #[link_name = s2n_quic_dc__event__counter__path_secret_map_initialized]
+            #[link_name = s2n_quic_dc__event__counter__dc_tls_offload_handshake]
+            fn dc_tls_offload_handshake(value: u64);
+            #[link_name =
+        s2n_quic_dc__event__counter__path_secret_map_initialized]
             fn path_secret_map_initialized(value: u64);
             #[link_name =
         s2n_quic_dc__event__counter__path_secret_map_uninitialized]
@@ -1717,6 +1726,9 @@ mod counter {
                         Self(dc_handshake_probe__peer_address__protocol)
                     }
                     id::DC_HANDSHAKE_PROBE__OUTCOME => Self(dc_handshake_probe__outcome),
+                    id::DC_TLS_OFFLOAD_HANDSHAKE__ENDPOINT_TYPE => {
+                        Self(dc_tls_offload_handshake__endpoint_type)
+                    }
                     id::PATH_SECRET_MAP_BACKGROUND_HANDSHAKE_REQUESTED__PEER_ADDRESS__PROTOCOL => {
                         Self(path_secret_map_background_handshake_requested__peer_address__protocol)
                     }
@@ -1900,6 +1912,13 @@ mod counter {
                 #[link_name =
             s2n_quic_dc__event__counter__nominal__dc_handshake_probe__outcome]
                 fn dc_handshake_probe__outcome(value: u64, variant: u64, variant_name: &info::Str);
+                #[link_name =
+            s2n_quic_dc__event__counter__nominal__dc_tls_offload_handshake__endpoint_type]
+                fn dc_tls_offload_handshake__endpoint_type(
+                    value: u64,
+                    variant: u64,
+                    variant_name: &info::Str,
+                );
                 #[link_name =
             s2n_quic_dc__event__counter__nominal__path_secret_map_background_handshake_requested__peer_address__protocol]
                 fn path_secret_map_background_handshake_requested__peer_address__protocol(

@@ -1603,6 +1603,15 @@ where
             });
     }
 
+    fn on_dc_tls_offload_handshake(&self, endpoint_type: s2n_quic_core::endpoint::Type) {
+        let endpoint_type = match endpoint_type {
+            s2n_quic_core::endpoint::Type::Server => event::builder::EndpointType::Server,
+            s2n_quic_core::endpoint::Type::Client => event::builder::EndpointType::Client,
+        };
+        self.subscriber()
+            .on_dc_tls_offload_handshake(event::builder::DcTlsOffloadHandshake { endpoint_type });
+    }
+
     fn on_datagram_encrypt(&self, packet_len: usize) {
         self.subscriber().on_path_secret_map_datagram_encrypt(
             event::builder::PathSecretMapDatagramEncrypt { packet_len },

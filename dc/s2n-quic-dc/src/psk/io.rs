@@ -92,6 +92,7 @@ impl s2n_quic::provider::tls::offload::ExporterHandler for DCExporter {
         &self,
         session: &impl s2n_quic_core::crypto::tls::TlsSession,
     ) -> Option<Box<dyn Any + Send>> {
+        self.map.on_dc_tls_offload_handshake(self.endpoint_type);
         let result = crate::path::secret::map::handshake::on_path_secrets_ready(
             self.dc_version,
             self.endpoint_type,

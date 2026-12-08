@@ -463,6 +463,11 @@ impl Map {
             .on_dc_handshake_probe(peer_address, latency, outcome);
     }
 
+    /// Emits a DcTlsOffloadHandshake event via the subscriber.
+    pub(crate) fn on_dc_tls_offload_handshake(&self, endpoint_type: s2n_quic_core::endpoint::Type) {
+        self.store.on_dc_tls_offload_handshake(endpoint_type);
+    }
+
     /// Emits a datagram encrypt event with the wire packet length
     pub(crate) fn on_datagram_encrypt(&self, packet_len: usize) {
         self.store.on_datagram_encrypt(packet_len);

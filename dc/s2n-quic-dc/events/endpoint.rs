@@ -36,6 +36,15 @@ struct DcHandshakeProbe<'a> {
     outcome: HandshakeProbeOutcome,
 }
 
+#[event("dc:tls_offload_handshake")]
+#[subject(endpoint)]
+/// Emitted when the TLS exporter becomes ready for a handshake whose TLS work was offloaded
+/// to a separate thread
+struct DcTlsOffloadHandshake {
+    #[nominal_counter("endpoint_type")]
+    endpoint_type: EndpointType,
+}
+
 enum HandshakeProbeOutcome {
     Responsive,
     Unresponsive,
