@@ -20,8 +20,8 @@ input_file: quic/s2n-quic-tests/src/tests/dc.rs
   50.       >     F Initial(1) CRYPTO(off=1130, len=50)
   50.       >   P Handshake(0) len=1090
   50.       >     F Handshake(0) CRYPTO(off=0, len=1030)
-  50.       > D len=80
-  50.       >   P Handshake(1) len=80
+  50.       > D len=90
+  50.       >   P Handshake(1) len=90
   50.       >     F Handshake(1) CRYPTO(off=1030, len=20)
 
  150.       < D len=1200
