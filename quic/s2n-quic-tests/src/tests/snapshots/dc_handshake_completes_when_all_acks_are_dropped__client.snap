@@ -13,23 +13,23 @@ input_file: quic/s2n-quic-tests/src/tests/dc.rs
    0.1      >     F Initial(1) CRYPTO(off=1150, len=370)
    0.1      >     F Initial(1) PADDING(len=780)
 
- 100.       < D len=1480
+ 100.       < D len=1470
  100.       <   P Initial(0) len=1250
  100.       <     F Initial(0) ACK
  100.       <     F Initial(0) CRYPTO(off=0, len=1180)
- 100.       <   P Handshake(0) len=230
+ 100.       <   P Handshake(0) len=220
  100.       <     F Handshake(0) CRYPTO(off=0, len=170)
- 100.       < D len=1360
+ 100.       < D len=1350
  100.       <   P Handshake(1) len=1300
  100.       <     F Handshake(1) CRYPTO(off=170, len=1240)
- 100.       <   P OneRtt(0) len=60
+ 100.       <   P OneRtt(0) len=50
  100.       <     F OneRtt(0) MTU_PROBING_COMPLETE(mtu=1472)
  100.       <     F OneRtt(0) PADDING(len=20)
  100.       > D len=1200
  100.       >   P Initial(2) len=80
  100.       >     F Initial(2) ACK
  100.       >     F Initial(2) PADDING(len=20)
- 100.       >   P Handshake(0) len=110
+ 100.       >   P Handshake(0) len=100
  100.       >     F Handshake(0) ACK
  100.       >     F Handshake(0) CRYPTO(off=0, len=40)
  100.       >   P OneRtt(0) len=1020
@@ -37,8 +37,8 @@ input_file: quic/s2n-quic-tests/src/tests/dc.rs
  100.       >     F OneRtt(0) DC_STATELESS_RESET_TOKENS
  100.       >     F OneRtt(0) PADDING(len=960)
 
- 200.       < D len=180
- 200.       <   P OneRtt(1) len=180
+ 200.       < D len=170
+ 200.       <   P OneRtt(1) len=170
  200.       <     F OneRtt(1) ACK
  200.       <     F OneRtt(1) HANDSHAKE_DONE
  200.       <     F OneRtt(1) DC_STATELESS_RESET_TOKENS
@@ -46,30 +46,30 @@ input_file: quic/s2n-quic-tests/src/tests/dc.rs
  200.       <     F OneRtt(1) NEW_CONNECTION_ID
  200.       <     F OneRtt(1) NEW_CONNECTION_ID
  200.       <     F OneRtt(1) NEW_CONNECTION_ID
- 200.       > D len=1480
- 200.       >   P OneRtt(1) len=1480
+ 200.       > D len=1470
+ 200.       >   P OneRtt(1) len=1470
  200.       >     F OneRtt(1) PING
  200.       >     F OneRtt(1) PADDING(len=1440)
- 200.       > D len=160
- 200.       >   P OneRtt(2) len=160
+ 200.       > D len=150
+ 200.       >   P OneRtt(2) len=150
  200.       >     F OneRtt(2) ACK
  200.       >     F OneRtt(2) NEW_CONNECTION_ID
  200.       >     F OneRtt(2) NEW_CONNECTION_ID
  200.       >     F OneRtt(2) NEW_CONNECTION_ID
  200.       >     F OneRtt(2) RETIRE_CONNECTION_ID
 
- 325.       < D len=70
- 325.       <   P OneRtt(2) len=70
+ 325.       < D len=60
+ 325.       <   P OneRtt(2) len=60
  325.       <     F OneRtt(2) ACK
  325.       <     F OneRtt(2) HANDSHAKE_DONE
  325.       <     F OneRtt(2) DC_STATELESS_RESET_TOKENS
- 325.       > D len=60
- 325.       >   P OneRtt(3) len=60
+ 325.       > D len=50
+ 325.       >   P OneRtt(3) len=50
  325.       >     F OneRtt(3) ACK
  325.       >     F OneRtt(3) MTU_PROBING_COMPLETE(mtu=1472)
  325.       >     F OneRtt(3) PADDING(len=10)
 
- 325.       > D len=60
- 325.       >   P OneRtt(4) len=60
+ 325.       > D len=50
+ 325.       >   P OneRtt(4) len=50
  325.       >     F OneRtt(4) CONNECTION_CLOSE
  325.       >     F OneRtt(4) PADDING(len=20)
