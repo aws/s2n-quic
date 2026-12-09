@@ -7,25 +7,28 @@ input_file: quic/s2n-quic-tests/src/tests/dc.rs
 
    0.1      > D len=1200
    0.1      >   P Initial(0) len=1200
-   0.1      >     F Initial(0) CRYPTO(off=0, len=290)
-   0.1      >     F Initial(0) PADDING(len=870)
+   0.1      >     F Initial(0) CRYPTO(off=0, len=1150)
+   0.1      > D len=1200
+   0.1      >   P Initial(1) len=1200
+   0.1      >     F Initial(1) CRYPTO(off=1150, len=370)
+   0.1      >     F Initial(1) PADDING(len=780)
 
  100.       < D len=1480
- 100.       <   P Initial(0) len=200
+ 100.       <   P Initial(0) len=1250
  100.       <     F Initial(0) ACK
- 100.       <     F Initial(0) CRYPTO(off=0, len=130)
- 100.       <   P Handshake(0) len=1280
- 100.       <     F Handshake(0) CRYPTO(off=0, len=1220)
- 100.       < D len=300
- 100.       <   P Handshake(1) len=250
- 100.       <     F Handshake(1) CRYPTO(off=1220, len=190)
+ 100.       <     F Initial(0) CRYPTO(off=0, len=1180)
+ 100.       <   P Handshake(0) len=230
+ 100.       <     F Handshake(0) CRYPTO(off=0, len=170)
+ 100.       < D len=1360
+ 100.       <   P Handshake(1) len=1300
+ 100.       <     F Handshake(1) CRYPTO(off=170, len=1240)
  100.       <   P OneRtt(0) len=60
  100.       <     F OneRtt(0) MTU_PROBING_COMPLETE(mtu=1472)
  100.       <     F OneRtt(0) PADDING(len=20)
  100.       > D len=1200
- 100.       >   P Initial(1) len=80
- 100.       >     F Initial(1) ACK
- 100.       >     F Initial(1) PADDING(len=20)
+ 100.       >   P Initial(2) len=80
+ 100.       >     F Initial(2) ACK
+ 100.       >     F Initial(2) PADDING(len=20)
  100.       >   P Handshake(0) len=110
  100.       >     F Handshake(0) ACK
  100.       >     F Handshake(0) CRYPTO(off=0, len=40)
