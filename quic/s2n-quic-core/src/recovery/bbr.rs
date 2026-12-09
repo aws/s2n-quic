@@ -58,7 +58,7 @@ const HEADROOM: Ratio<u64> = Ratio::new_raw(85, 100);
 //= https://tools.ietf.org/id/draft-cardwell-iccrg-bbr-congestion-control-02#2.8
 //# The minimal cwnd value BBR targets, to allow pipelining with TCP endpoints
 //# that follow an "ACK every other packet" delayed-ACK policy: 4 * SMSS.
-const MIN_PIPE_CWND_PACKETS: u16 = 4;
+const MIN_PIPE_CWND_PACKETS: u32 = 4;
 
 //= https://tools.ietf.org/id/draft-cardwell-iccrg-bbr-congestion-control-02#4.1.1
 //# The following state transition diagram summarizes the flow of control and the relationship between the different states:
@@ -828,7 +828,8 @@ impl BbrCongestionController {
     /// The minimal cwnd value BBR targets
     #[inline]
     fn minimum_window(max_datagram_size: u16) -> u32 {
-        (MIN_PIPE_CWND_PACKETS * max_datagram_size) as u32
+        // Widen before multiplying so the result is correct for the full u16 range
+        MIN_PIPE_CWND_PACKETS * max_datagram_size as u32
     }
 
     /// Updates the congestion window based on the latest model
