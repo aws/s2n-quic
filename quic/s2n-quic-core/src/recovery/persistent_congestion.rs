@@ -60,7 +60,11 @@ impl Calculator {
         //# Loss of a QUIC packet that is carried in a PMTU probe is therefore not a
         //# reliable indication of congestion and SHOULD NOT trigger a congestion
         //# control reaction; see Item 7 in Section 3 of [DPLPMTUD].
-        ensure!(!packet_info.transmission_mode.is_mtu_probing());
+        if packet_info.transmission_mode.is_mtu_probing() {
+            // The probe was not acknowledged, so it does not end the current period
+            self.on_skipped_packet(packet_number);
+            return;
+        }
 
         if let Some(current_period) = &mut self.current_period {
             // We are currently tracking a persistent congestion period
@@ -93,6 +97,18 @@ impl Calculator {
             //# to acknowledge only ack-eliciting packets within its maximum
             //# acknowledgment delay; see Section 13.2 of [QUIC-TRANSPORT].
             self.current_period = Some(Period::new(packet_info.time_sent, packet_number));
+        }
+    }
+
+    /// Called for each packet number that was not acknowledged but can't start or end a
+    /// period, such as a skipped packet number or a lost MTU probe
+    #[inline]
+    pub fn on_skipped_packet(&mut self, packet_number: PacketNumber) {
+        // The packet number continues the current period without extending its duration
+        if let Some(current_period) = &mut self.current_period {
+            if current_period.is_contiguous(packet_number) {
+                current_period.prev_packet = packet_number;
+            }
         }
     }
 }
