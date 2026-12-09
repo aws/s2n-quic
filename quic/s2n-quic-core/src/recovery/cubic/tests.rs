@@ -555,6 +555,179 @@ fn congestion_avoidance_after_idle_period() {
     }
 }
 
+//= https://www.rfc-editor.org/rfc/rfc8312#section-5.8
+//= type=test
+//# In case of long periods when cwnd has not been updated due
+//# to the application rate limit, such as idle periods, t in Eq. 1 MUST
+//# NOT include these periods; otherwise, W_cubic(t) might be very high
+//# after restarting from these periods.
+#[test]
+fn congestion_avoidance_after_silent_idle_period() {
+    let mut cc = CubicCongestionController::new(1000, Default::default());
+    let mut publisher = event::testing::Publisher::snapshot();
+    let mut publisher = PathPublisher::new(&mut publisher, path::Id::test_id());
+    let now = NoopClock.get_time();
+    let rtt_estimator = &RttEstimator::default();
+    let random = &mut random::testing::Generator::default();
+
+    // t10: Enter Congestion Avoidance with nothing in flight
+    cc.congestion_window = 6000.0;
+    cc.bytes_in_flight = BytesInFlight::new(0);
+    cc.cubic.w_max = 6.0;
+    cc.state = State::congestion_avoidance(now + Duration::from_secs(10));
+
+    // t40: After 30 seconds with nothing in flight, send a burst that is not app limited,
+    // so under_utilized is false when the ack arrives
+    while cc.bytes_in_flight < cc.congestion_window() {
+        cc.on_packet_sent(
+            now + Duration::from_secs(40),
+            1000,
+            Some(false),
+            rtt_estimator,
+            &mut publisher,
+        );
+    }
+
+    assert!(!cc.is_congestion_window_under_utilized());
+
+    // t41: Ack a packet in Congestion Avoidance
+    cc.on_ack(
+        now + Duration::from_secs(40),
+        1000,
+        (),
+        rtt_estimator,
+        random,
+        now + Duration::from_secs(41),
+        &mut publisher,
+    );
+
+    // Verify congestion avoidance start time was moved from t10 to t40 to account
+    // for the 30 seconds with nothing in flight
+    assert_eq!(
+        cc.state,
+        CongestionAvoidance(CongestionAvoidanceTiming {
+            start_time: now + Duration::from_secs(40),
+            window_increase_time: now + Duration::from_secs(41),
+            app_limited_time: None,
+        })
+    );
+    // Verify t does not include the idle period
+    if let CongestionAvoidance(timing) = cc.state {
+        assert_eq!(
+            Duration::from_secs(1),
+            timing.t(now + Duration::from_secs(41))
+        );
+    }
+}
+
+#[test]
+fn congestion_avoidance_send_time_before_window_increase() {
+    let mut cc = CubicCongestionController::new(1000, Default::default());
+    let mut publisher = event::testing::Publisher::snapshot();
+    let mut publisher = PathPublisher::new(&mut publisher, path::Id::test_id());
+    let now = NoopClock.get_time();
+    let rtt_estimator = &RttEstimator::default();
+    let random = &mut random::testing::Generator::default();
+
+    // Congestion Avoidance started at t10 and the window was last increased at t20
+    cc.congestion_window = 6000.0;
+    cc.bytes_in_flight = BytesInFlight::new(0);
+    cc.cubic.w_max = 6.0;
+    cc.state = CongestionAvoidance(CongestionAvoidanceTiming {
+        start_time: now + Duration::from_secs(10),
+        window_increase_time: now + Duration::from_secs(20),
+        app_limited_time: None,
+    });
+
+    // t15: Send a burst with a timestamp before the window was last increased
+    while cc.bytes_in_flight < cc.congestion_window() {
+        cc.on_packet_sent(
+            now + Duration::from_secs(15),
+            1000,
+            Some(false),
+            rtt_estimator,
+            &mut publisher,
+        );
+    }
+
+    assert!(!cc.is_congestion_window_under_utilized());
+
+    // t30: Ack a packet in Congestion Avoidance
+    cc.on_ack(
+        now + Duration::from_secs(15),
+        1000,
+        (),
+        rtt_estimator,
+        random,
+        now + Duration::from_secs(30),
+        &mut publisher,
+    );
+
+    // Verify the start time was not moved
+    assert_eq!(
+        cc.state,
+        CongestionAvoidance(CongestionAvoidanceTiming {
+            start_time: now + Duration::from_secs(10),
+            window_increase_time: now + Duration::from_secs(30),
+            app_limited_time: None,
+        })
+    );
+}
+
+#[test]
+fn congestion_avoidance_send_time_before_app_limited_time() {
+    let mut cc = CubicCongestionController::new(1000, Default::default());
+    let mut publisher = event::testing::Publisher::snapshot();
+    let mut publisher = PathPublisher::new(&mut publisher, path::Id::test_id());
+    let now = NoopClock.get_time();
+    let rtt_estimator = &RttEstimator::default();
+    let random = &mut random::testing::Generator::default();
+
+    // Congestion Avoidance started at t10 and an ack recorded the app limited time at t16
+    cc.congestion_window = 6000.0;
+    cc.bytes_in_flight = BytesInFlight::new(0);
+    cc.cubic.w_max = 6.0;
+    cc.state = CongestionAvoidance(CongestionAvoidanceTiming {
+        start_time: now + Duration::from_secs(10),
+        window_increase_time: now + Duration::from_secs(10),
+        app_limited_time: Some(now + Duration::from_secs(16)),
+    });
+
+    // t12: Send a burst with a timestamp before the recorded app limited time
+    while cc.bytes_in_flight < cc.congestion_window() {
+        cc.on_packet_sent(
+            now + Duration::from_secs(12),
+            1000,
+            Some(false),
+            rtt_estimator,
+            &mut publisher,
+        );
+    }
+
+    assert!(!cc.is_congestion_window_under_utilized());
+
+    // t25: Ack a packet in Congestion Avoidance
+    cc.on_ack(
+        now + Duration::from_secs(12),
+        1000,
+        (),
+        rtt_estimator,
+        random,
+        now + Duration::from_secs(25),
+        &mut publisher,
+    );
+
+    // Verify the start time was moved by the 6 seconds up to the recorded app limited time
+    assert_eq!(
+        cc.state,
+        CongestionAvoidance(CongestionAvoidanceTiming {
+            start_time: now + Duration::from_secs(16),
+            window_increase_time: now + Duration::from_secs(25),
+            app_limited_time: None,
+        })
+    );
+}
+
 #[test]
 fn congestion_avoidance_after_fast_convergence() {
     let max_datagram_size = 1200;
