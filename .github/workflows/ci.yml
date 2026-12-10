@@ -169,13 +169,9 @@ jobs:
               set -o pipefail
               log=$(mktemp "$RUNNER_TEMP/clippy.XXXXXX")
               CARGO_TERM_COLOR=never cargo clippy --all-features --all-targets --workspace --fix --allow-dirty -- -D warnings 2>&1 | tee "$log"
-              # Look for the source location or diagnostic gutter, not Cargo's warning summaries.
-              if awk '
-                /^(warning|error)(\[E[0-9]+\])?: / { diagnostic = 1 }
-                diagnostic && /^ *(--> |\|$)/ { found = 1 }
-                /^$/ { diagnostic = 0 }
-                END { exit !found }
-              ' "$log"; then
+              # rustc notes when a selected target still warns despite -D warnings.
+              # Cargo manifest warnings and ordinary dependency warnings lack this note.
+              if grep -Eq '^error(\[E[0-9]+\])?: |^[[:space:]]*(= )?note: the `[^`]+` lint ignores `-D warnings`$' "$log"; then
                 HAS_REMAINING_LINTS=true
               fi
               rm "$log"
