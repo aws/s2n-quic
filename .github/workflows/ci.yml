@@ -169,16 +169,19 @@ jobs:
               set -o pipefail
               members=$(cargo metadata --no-deps --format-version 1 | jq -c '.workspace_members')
               log=$(mktemp "$RUNNER_TEMP/clippy.XXXXXX")
-              cargo clippy --all-features --all-targets --workspace --fix --allow-dirty --message-format=json -- -D warnings |
-                tee "$log" | jq -r 'select(.reason == "compiler-message") | .message.rendered // empty'
+              status=0
+              cargo clippy --all-features --all-targets --workspace --fix --allow-dirty --message-format=json -- -D warnings > "$log" || status=$?
+              jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' "$log"
               remaining=$(jq -n --argjson members "$members" 'any(inputs;
                 .reason == "compiler-message" and (.message.level == "warning" or .message.level == "error") and
                 (.package_id as $id | $members | index($id) != null)
               )' "$log")
+              rm "$log"
               if [ "$remaining" == "true" ]; then
                 HAS_REMAINING_LINTS=true
+              elif [ "$status" -ne 0 ]; then
+                exit "$status"
               fi
-              rm "$log"
             else
               cargo clippy --all-features --all-targets --workspace -- -D warnings
             fi
