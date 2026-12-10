@@ -23,4 +23,4 @@ and in another shell, the client:
 cargo run --bin pq_client
 ```
 
-Inspecting traffic with wireshark will show the `key_share` extension with `Group: Unknown (12089)` in both the Client Hello and Server Hello.
+Inspecting traffic with wireshark will show the `key_share` extension with `Group: X25519MLKEM768` in both the Client Hello and Server Hello.
