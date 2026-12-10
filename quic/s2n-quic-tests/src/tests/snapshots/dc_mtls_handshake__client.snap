@@ -10,8 +10,8 @@ input_file: quic/s2n-quic-tests/src/tests/dc.rs
    0.1      >     F Initial(0) CRYPTO(off=0, len=1150)
    0.1      > D len=1200
    0.1      >   P Initial(1) len=1200
-   0.1      >     F Initial(1) CRYPTO(off=1150, len=370)
-   0.1      >     F Initial(1) PADDING(len=780)
+   0.1      >     F Initial(1) CRYPTO(off=1150, len=450)
+   0.1      >     F Initial(1) PADDING(len=750)
 
  100.       < D len=1200
  100.       <   P Initial(0) len=1200
@@ -22,9 +22,9 @@ input_file: quic/s2n-quic-tests/src/tests/dc.rs
  100.       <     F Initial(1) CRYPTO(off=1130, len=50)
  100.       <   P Handshake(0) len=1090
  100.       <     F Handshake(0) CRYPTO(off=0, len=1030)
- 100.       < D len=80
- 100.       <   P Handshake(1) len=80
- 100.       <     F Handshake(1) CRYPTO(off=1030, len=20)
+ 100.       < D len=120
+ 100.       <   P Handshake(1) len=120
+ 100.       <     F Handshake(1) CRYPTO(off=1030, len=100)
  100.       > D len=1200
  100.       >   P Initial(2) len=80
  100.       >     F Initial(2) ACK
