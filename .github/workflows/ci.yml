@@ -158,30 +158,30 @@ jobs:
 
       # TODO translate json reports to in-action warnings
       - name: Run cargo clippy on all workspaces
-        run: |
-          CLIPPY_FIX_FLAG=""
-          if [ "${{ steps.should_fix.outputs.SHOULD_FIX }}" == "true" ]; then
-            CLIPPY_FIX_FLAG='--fix --allow-dirty'
-          fi
-
-          WORKSPACES=$(echo '${{ needs.env.outputs.workspaces }}' | jq -r '.[]')
-          for workspace in $WORKSPACES; do
-            echo "Running clippy on $workspace"
-            cd "$workspace"
-            cargo clippy --all-features --all-targets --workspace $CLIPPY_FIX_FLAG -- -D warnings
-            cd $GITHUB_WORKSPACE
-          done
-
-      - name: Check for remaining clippy lints
-        id: check_remaining
-        if: steps.should_fix.outputs.SHOULD_FIX == 'true'
+        id: clippy
         run: |
           HAS_REMAINING_LINTS=false
           WORKSPACES=$(echo '${{ needs.env.outputs.workspaces }}' | jq -r '.[]')
           for workspace in $WORKSPACES; do
-            echo "Checking for remaining clippy lints in $workspace"
+            echo "Running clippy on $workspace"
             cd "$workspace"
-            cargo clippy --all-features --all-targets --workspace -- -D warnings || HAS_REMAINING_LINTS=true
+            if [ "${{ steps.should_fix.outputs.SHOULD_FIX }}" == "true" ]; then
+              set -o pipefail
+              log=$(mktemp "$RUNNER_TEMP/clippy.XXXXXX")
+              cargo clippy --all-features --all-targets --workspace --fix --allow-dirty -- -D warnings 2>&1 | tee "$log"
+              # Look for the source location or diagnostic gutter, not Cargo's warning summaries.
+              if awk '
+                /^(warning|error(\[E[0-9]+\])?): / { diagnostic = 1 }
+                diagnostic && /^ *(--> |\|$)/ { found = 1 }
+                /^$/ { diagnostic = 0 }
+                END { exit !found }
+              ' "$log"; then
+                HAS_REMAINING_LINTS=true
+              fi
+              rm "$log"
+            else
+              cargo clippy --all-features --all-targets --workspace -- -D warnings
+            fi
             cd "$GITHUB_WORKSPACE"
           done
           echo "HAS_REMAINING_LINTS=$HAS_REMAINING_LINTS" >> "$GITHUB_OUTPUT"
@@ -201,7 +201,7 @@ jobs:
             CI clippy test should pass.
 
       - name: Fail if clippy lints remain
-        if: steps.should_fix.outputs.SHOULD_FIX == 'true' && steps.check_remaining.outputs.HAS_REMAINING_LINTS == 'true'
+        if: steps.should_fix.outputs.SHOULD_FIX == 'true' && steps.clippy.outputs.HAS_REMAINING_LINTS == 'true'
         run: exit 1
 
   udeps:
