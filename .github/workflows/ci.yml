@@ -168,7 +168,7 @@ jobs:
             if [ "${{ steps.should_fix.outputs.SHOULD_FIX }}" == "true" ]; then
               set -o pipefail
               log=$(mktemp "$RUNNER_TEMP/clippy.XXXXXX")
-              cargo clippy --all-features --all-targets --workspace --fix --allow-dirty -- -D warnings 2>&1 | tee "$log"
+              CARGO_TERM_COLOR=never cargo clippy --all-features --all-targets --workspace --fix --allow-dirty -- -D warnings 2>&1 | tee "$log"
               # Look for the source location or diagnostic gutter, not Cargo's warning summaries.
               if awk '
                 /^(warning|error(\[E[0-9]+\])?): / { diagnostic = 1 }
