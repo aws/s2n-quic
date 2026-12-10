@@ -132,6 +132,18 @@ pub trait Message: 'static + Copy {
         &mut self,
         message: M,
     ) -> Result<usize, tx::Error>;
+
+    /// Writes the message into the TX packet, marked with `dscp` where the message carries the
+    /// packet's TOS/traffic class; otherwise the packet carries the socket's
+    #[inline]
+    fn tx_write_with_dscp<M: tx::Message<Handle = Self::Handle>>(
+        &mut self,
+        message: M,
+        dscp: u8,
+    ) -> Result<usize, tx::Error> {
+        let _ = dscp;
+        self.tx_write(message)
+    }
 }
 
 pub struct RxMessage<'a, Handle: Copy> {

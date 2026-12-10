@@ -26,21 +26,38 @@ pub trait Encoder {
         ecn: ExplicitCongestionNotification,
         remote_address: &SocketAddress,
     ) -> Result<usize, Error> {
+        self.encode_ecn_with_dscp(ecn, 0, remote_address)
+    }
+
+    /// Encodes ECN markings, with `dscp` in the upper 6 bits, into the cmsg encoder
+    ///
+    /// The control message replaces the socket's TOS/traffic class for the packet, so the DSCP
+    /// is carried in it as well. `dscp` must be at most 63.
+    #[inline]
+    fn encode_ecn_with_dscp(
+        &mut self,
+        ecn: ExplicitCongestionNotification,
+        dscp: u8,
+        remote_address: &SocketAddress,
+    ) -> Result<usize, Error> {
+        debug_assert!(dscp <= 63, "dscp {dscp} exceeds 63");
         // no need to encode for the default case
         if ecn == ExplicitCongestionNotification::NotEct {
             return Ok(0);
         }
 
+        let tos = (dscp << 2) | ecn as u8;
+
         // the remote address needs to be unmapped in order to set the appropriate cmsg
         match remote_address.unmap() {
             SocketAddress::IpV4(_) => {
                 if let (Some(level), Some(ty)) = (features::tos_v4::LEVEL, features::tos_v4::TYPE) {
-                    return self.encode_cmsg(level, ty, ecn as u8 as features::tos_v4::Cmsg);
+                    return self.encode_cmsg(level, ty, tos as features::tos_v4::Cmsg);
                 }
             }
             SocketAddress::IpV6(_) => {
                 if let (Some(level), Some(ty)) = (features::tos_v6::LEVEL, features::tos_v6::TYPE) {
-                    return self.encode_cmsg(level, ty, ecn as u8 as features::tos_v6::Cmsg);
+                    return self.encode_cmsg(level, ty, tos as features::tos_v6::Cmsg);
                 }
             }
         }

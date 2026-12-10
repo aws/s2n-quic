@@ -121,3 +121,35 @@ type Ops = s2n_quic_core::testing::InlineVec<Op, 8>;
 fn round_trip_test() {
     check!().with_type::<Ops>().for_each(|ops| round_trip(ops));
 }
+
+/// Ensures an ECN-marked packet carries the DSCP in its TOS control message
+#[test]
+fn ecn_with_dscp_test() {
+    use s2n_quic_core::inet::{
+        ExplicitCongestionNotification as Ecn, SocketAddress, SocketAddressV4,
+    };
+
+    let (Some(level), Some(ty)) = (features::tos_v4::LEVEL, features::tos_v4::TYPE) else {
+        return;
+    };
+    let remote: SocketAddress = SocketAddressV4::new([127, 0, 0, 1], 443).into();
+
+    let tos = |ecn, dscp| -> Vec<features::tos_v4::Cmsg> {
+        let mut storage = Storage::<32>::default();
+        let mut encoder = storage.encoder();
+        encoder.encode_ecn_with_dscp(ecn, dscp, &remote).unwrap();
+        encoder
+            .iter()
+            .map(|(cmsghdr, value)| {
+                assert_eq!((cmsghdr.cmsg_level, cmsghdr.cmsg_type), (level, ty));
+                features::tos_v4::Cmsg::from_ne_bytes(value.try_into().unwrap())
+            })
+            .collect()
+    };
+
+    assert_eq!(tos(Ecn::Ect0, 46), [46 << 2 | 0b10]);
+    assert_eq!(tos(Ecn::Ce, 63), [0xff]);
+    assert!(tos(Ecn::NotEct, 46).is_empty());
+    assert_eq!(tos(Ecn::Ect0, 0), [0b10]);
+    assert!(tos(Ecn::NotEct, 0).is_empty());
+}
