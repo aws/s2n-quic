@@ -167,6 +167,10 @@ struct AcceptorTcpTlsStreamEnqueued<'a> {
     /// since being accepted from the kernel
     #[timer("sojourn_time")]
     sojourn_time: core::time::Duration,
+
+    /// The maximum payload s2n-tls writes in one TLS record on the connection
+    #[measure("max_fragment_length", Bytes)]
+    max_fragment_length: usize,
 }
 
 /// Emitted when a TLS stream is rejected

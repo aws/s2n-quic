@@ -49,7 +49,7 @@ s2n-quic = { version = "=1.92.0", path = "../../quic/s2n-quic", features = ["uns
 s2n-quic-core = { version = "=0.92.0", path = "../../quic/s2n-quic-core", default-features = false }
 s2n-quic-platform = { version = "=0.92.0", path = "../../quic/s2n-quic-platform" }
 s2n-quic-dc-metrics = { version= "=0.92.0", path = "../s2n-quic-dc-metrics" }
-s2n-tls = "0.3.38"
+s2n-tls = "0.3.49"
 slab = "0.4"
 slotmap = "1"
 hashbrown = "0.17"
