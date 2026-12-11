@@ -64,6 +64,7 @@ pub mod tx {
         reset: Option<application::Error>,
         flush: bool,
         finish: bool,
+        stopped: bool,
     }
 
     impl<'a> From<&'a ops::tx::Request<'a>> for Request {
@@ -73,6 +74,7 @@ pub mod tx {
                 reset: tx.reset,
                 flush: tx.flush,
                 finish: tx.finish,
+                stopped: tx.stopped,
             }
         }
     }
@@ -104,6 +106,39 @@ pub mod tx {
                         "a finished stream should never report available chunks"
                     );
                 }
+            }
+
+            // stop queries don't send any data
+            if self.stopped && self.reset.is_none() {
+                if let Ok(response) = response {
+                    assert_eq!(
+                        response.bytes,
+                        Default::default(),
+                        "stop queries should always return empty bytes"
+                    );
+                    assert_eq!(
+                        response.chunks,
+                        Default::default(),
+                        "stop queries should always return empty chunks"
+                    );
+
+                    if response.will_wake {
+                        assert!(
+                            response.is_open() || response.is_finishing(),
+                            "stop queries should only wake while the stream is sending; actual: {:?}",
+                            response.status
+                        );
+                    } else if context.is_some() {
+                        assert!(
+                            response.is_finished() || response.is_reset(),
+                            "stop queries should only complete once the stream stopped; actual: {:?}",
+                            response.status
+                        );
+                    }
+                }
+
+                // none of the other checks apply so return early
+                return;
             }
 
             // resetting takes priority
