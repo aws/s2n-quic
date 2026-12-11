@@ -530,7 +530,15 @@ pub fn setup_stream_test_env_with_config(config: TestEnvironmentConfig) -> TestE
         VarInt::new(config.initial_connection_receive_window_size).unwrap(),
         config.desired_connection_flow_control_window,
     );
+    setup_stream_test_env_on_connection(config, rx_connection_flow_controller)
+}
 
+/// Sets up a test environment whose stream shares `rx_connection_flow_controller` with others,
+/// for tests covering behaviour across the streams of one connection
+pub fn setup_stream_test_env_on_connection(
+    config: TestEnvironmentConfig,
+    rx_connection_flow_controller: IncomingConnectionFlowController,
+) -> TestEnvironment {
     let tx_connection_flow_controller = OutgoingConnectionFlowController::new(
         VarInt::new(config.initial_connection_send_window_size).unwrap(),
     );

@@ -90,6 +90,14 @@ impl<'a> HandshakeInfo<'a> {
     }
 }
 
+/// Connection limits and transport parameters to advertise to the peer
+///
+/// # Security considerations
+///
+/// Larger receive windows increase the resources an untrusted peer can consume by sending highly
+/// fragmented, out-of-order stream data. Configure the smallest receive window that satisfies the
+/// expected bandwidth-delay product, and combine large windows with appropriate connection and
+/// resource limits.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub(crate) max_idle_timeout: MaxIdleTimeout,
@@ -180,13 +188,27 @@ impl Limits {
     //
     // By representing the flow control value as a u32, we save space
     // on the connection state.
-    setter!(with_data_window, data_window, u64, |validate_value| {
-        decoder_invariant!(
-            validate_value <= u32::MAX.into(),
-            "data_window must be <= u32::MAX"
-        );
-    });
     setter!(
+        /// Sets the connection-level flow control window to advertise to the peer
+        ///
+        /// This bounds the total data the peer can send across all streams on the connection.
+        ///
+        /// See the [security considerations](Limits#security-considerations) on window sizing.
+        with_data_window,
+        data_window,
+        u64,
+        |validate_value| {
+            decoder_invariant!(
+                validate_value <= u32::MAX.into(),
+                "data_window must be <= u32::MAX"
+            );
+        }
+    );
+    setter!(
+        /// Sets the per-stream flow control window to advertise for locally-initiated
+        /// bidirectional streams
+        ///
+        /// See the [security considerations](Limits#security-considerations) on window sizing.
         with_bidirectional_local_data_window,
         bidirectional_local_data_window,
         u64,
@@ -198,6 +220,10 @@ impl Limits {
         }
     );
     setter!(
+        /// Sets the per-stream flow control window to advertise for peer-initiated bidirectional
+        /// streams
+        ///
+        /// See the [security considerations](Limits#security-considerations) on window sizing.
         with_bidirectional_remote_data_window,
         bidirectional_remote_data_window,
         u64,
@@ -209,6 +235,10 @@ impl Limits {
         }
     );
     setter!(
+        /// Sets the per-stream flow control window to advertise for peer-initiated unidirectional
+        /// streams
+        ///
+        /// See the [security considerations](Limits#security-considerations) on window sizing.
         with_unidirectional_data_window,
         unidirectional_data_window,
         u64,
