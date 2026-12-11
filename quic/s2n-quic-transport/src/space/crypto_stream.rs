@@ -234,4 +234,33 @@ mod tests {
             assert!(stream.on_crypto_frame(crypto_frame(i * 1024, 1024)).is_ok());
         }
     }
+
+    /// Fragmentation is bounded independently of the byte limit
+    ///
+    /// `MAX_CRYPTO_BUFFER_SIZE` bounds how far ahead of the read cursor the peer may write, not
+    /// how many pieces it splits that range into, and each gap costs a slot of metadata however
+    /// few bytes it refers to. The receive buffer's own slot cap is what rejects this, and it
+    /// surfaces as `CRYPTO_BUFFER_EXCEEDED` because that is the code RFC 9000 §7.5 requires on
+    /// this path.
+    #[test]
+    fn fragmented_crypto_within_byte_limit_is_rejected() {
+        let mut stream = CryptoStream::new();
+
+        // one-byte frames at every other offset, so each one opens a gap and costs a slot
+        let mut result = Ok(());
+        let mut offset = 0;
+        while offset < MAX_CRYPTO_BUFFER_SIZE {
+            result = stream.on_crypto_frame(crypto_frame(offset, 1));
+            if result.is_err() {
+                break;
+            }
+            offset += 2;
+        }
+
+        let err = result.unwrap_err();
+        assert_eq!(err.code, transport::Error::CRYPTO_BUFFER_EXCEEDED.code);
+
+        // the byte limit was nowhere near reached, so the slot cap is what rejected the write
+        assert!(offset < MAX_CRYPTO_BUFFER_SIZE / 8, "{offset}");
+    }
 }

@@ -175,7 +175,7 @@ unsafe extern "C" fn dissect_heur_tcp<Ret: From<bool>>(
             &mut info,
             dissect::Protocol::Tcp,
         );
-        wireshark_sys::proto_item_set_len(root, (buffer.offset - stream_frame_start) as i32);
+        wireshark_sys::proto_item_set_len(root, (buffer.offset - stream_frame_start) as _);
         if parse_res.is_none() {
             // Start parsing again from the head of this stream...
             (*pinfo).desegment_offset = stream_frame_start as _;

@@ -330,6 +330,11 @@ impl S2nTlsConnection {
                     Err(s2n_quic_core::buffer::Error::InvalidFin) => {
                         return Err(super::recv::Error::new(super::recv::ErrorKind::InvalidFin))
                     }
+                    Err(s2n_quic_core::buffer::Error::TooManySlots) => {
+                        return Err(super::recv::Error::new(
+                            super::recv::ErrorKind::TooFragmented,
+                        ))
+                    }
                 };
 
                 match output.read_from(&mut reader) {
@@ -341,6 +346,11 @@ impl S2nTlsConnection {
                     }
                     Err(s2n_quic_core::buffer::Error::InvalidFin) => {
                         return Err(super::recv::Error::new(super::recv::ErrorKind::InvalidFin))
+                    }
+                    Err(s2n_quic_core::buffer::Error::TooManySlots) => {
+                        return Err(super::recv::Error::new(
+                            super::recv::ErrorKind::TooFragmented,
+                        ))
                     }
                 }
             }
