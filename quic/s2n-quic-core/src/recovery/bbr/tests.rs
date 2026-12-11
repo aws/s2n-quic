@@ -1154,6 +1154,56 @@ fn on_mtu_update_decrease_larger_than_initial_window() {
     assert_eq!(bbr.cwnd, 27_000);
 }
 
+/// Datagram sizes where 4 * max_datagram_size no longer fits in a u16
+const LARGE_MAX_DATAGRAM_SIZES: [u16; 5] = [16_384, 32_768, 33_489, 65_507, u16::MAX];
+
+#[test]
+fn minimum_window_large_max_datagram_size() {
+    for max_datagram_size in LARGE_MAX_DATAGRAM_SIZES {
+        assert_eq!(
+            4 * max_datagram_size as u32,
+            BbrCongestionController::minimum_window(max_datagram_size),
+            "max_datagram_size: {max_datagram_size}"
+        );
+    }
+}
+
+#[test]
+fn new_large_max_datagram_size() {
+    for max_datagram_size in LARGE_MAX_DATAGRAM_SIZES {
+        let bbr = BbrCongestionController::new(max_datagram_size, Default::default());
+
+        // The RFC 9002 initial window is 2 * max_datagram_size at these sizes,
+        // which is raised to the BBR minimum window of 4 * max_datagram_size
+        assert_eq!(
+            4 * max_datagram_size as u32,
+            bbr.congestion_window(),
+            "max_datagram_size: {max_datagram_size}"
+        );
+    }
+}
+
+#[test]
+fn on_mtu_update_increase_large_max_datagram_size() {
+    for max_datagram_size in LARGE_MAX_DATAGRAM_SIZES {
+        let mut bbr = BbrCongestionController::new(MINIMUM_MAX_DATAGRAM_SIZE, Default::default());
+        let mut publisher = event::testing::Publisher::no_snapshot();
+        let mut publisher = PathPublisher::new(&mut publisher, path::Id::test_id());
+
+        // 2 packets, so the scaled cwnd is below the minimum window after the update
+        bbr.cwnd = 2 * MINIMUM_MAX_DATAGRAM_SIZE as u32;
+
+        bbr.on_mtu_update(max_datagram_size, &mut publisher);
+
+        assert_eq!(bbr.max_datagram_size, max_datagram_size);
+        assert_eq!(
+            4 * max_datagram_size as u32,
+            bbr.cwnd,
+            "max_datagram_size: {max_datagram_size}"
+        );
+    }
+}
+
 /// Helper method to move the given BBR congestion controller into the
 /// ProbeBW state with the given CyclePhase
 fn enter_probe_bw_state<Pub: Publisher>(
