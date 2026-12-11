@@ -111,7 +111,8 @@ fn endpoint_limits_close_test() {
         let client2 = Client::builder()
             .with_io(handle.builder().build()?)?
             .with_tls(certificates::CERT_PEM)?
-            .with_event((tracing_events(true, model.clone()), connection_close_subscriber))?
+            // Each Initial can receive a refusal. The client drops any that arrive after closure.
+            .with_event((tracing_events(false, model.clone()), connection_close_subscriber))?
             .with_connection_id(MaxSizeIdFormat)?
             .with_random(Random::with_seed(789))?
             .start()?;
@@ -193,7 +194,6 @@ fn token_bearing_initial_is_subject_to_endpoint_limits() {
     })
     .unwrap();
 
-    // The limiter is consulted twice: once for the client's first Initial, which has no
-    // token, and once for the Initial that carries the token from the Retry.
-    assert_eq!(observed.attempts.lock().unwrap().clone(), [false, true]);
+    // The limiter sees two tokenless Initials carrying the ClientHello, then one with the Retry token.
+    assert_eq!(*observed.attempts.lock().unwrap(), [false, false, true]);
 }

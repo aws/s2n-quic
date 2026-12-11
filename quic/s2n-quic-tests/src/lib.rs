@@ -374,8 +374,13 @@ mod mtls {
     use super::*;
     use s2n_quic::provider::tls;
 
+    // A longer negotiated ALPN keeps the last server Handshake fragment large enough that
+    // ECDSA signature length cannot toggle header-protection padding in the DC snapshots.
+    const TEST_ALPN: [&str; 2] = ["s2n-quic-test-mutual-tls-handshake-protocol-v1", "h3"];
+
     pub fn build_client_mtls_provider(ca_cert: &str) -> Result<tls::default::Client> {
         let tls = tls::default::Client::builder()
+            .with_application_protocols(TEST_ALPN)?
             .with_certificate(ca_cert)?
             .with_client_identity(
                 certificates::MTLS_CLIENT_CERT,
@@ -387,6 +392,7 @@ mod mtls {
 
     pub fn build_server_mtls_provider(ca_cert: &str) -> Result<tls::default::Server> {
         let tls = tls::default::Server::builder()
+            .with_application_protocols(TEST_ALPN)?
             .with_certificate(
                 certificates::MTLS_SERVER_CERT,
                 certificates::MTLS_SERVER_KEY,

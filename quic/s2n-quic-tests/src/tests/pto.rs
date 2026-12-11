@@ -86,8 +86,8 @@ fn handshake_pto_timer_is_armed() {
         .filter(|&packet_sent| matches!(packet_sent.packet_header, PacketHeader::Handshake { .. }))
         .count();
 
-    // Assert that only 2 initial packets were sent (the Initial[ClientHello] and the Initial[ACK])
-    assert_eq!(2, initial_packets_sent);
+    // Two Initials carry the ClientHello and one acknowledges the server.
+    assert_eq!(3, initial_packets_sent);
 
     // Assert that all handshake packets that were sent were due to the PTO timer firing.
     // The first PTO that fires will send a single packet, since there are no packets
@@ -167,11 +167,11 @@ fn pto_jitter() {
     assert_eq!(pto_count, EXPECTED_PTO_COUNT);
     assert_eq!(pto_count_jitter, EXPECTED_PTO_COUNT);
 
-    // Each client should send 1 initial datagram + 3 PTOs (each consisting of 2 datagrams)
-    assert_eq!(datagram_sent_events.len(), 1 + EXPECTED_PTO_COUNT * 2);
+    // Each client sends two Initial datagrams and two probes per PTO.
+    assert_eq!(datagram_sent_events.len(), 2 + EXPECTED_PTO_COUNT * 2);
     assert_eq!(
         datagram_sent_events_jitter.len(),
-        1 + EXPECTED_PTO_COUNT * 2
+        2 + EXPECTED_PTO_COUNT * 2
     );
 
     let mut last_time = Duration::ZERO;
@@ -179,10 +179,10 @@ fn pto_jitter() {
     for pto_count in 1..=EXPECTED_PTO_COUNT {
         let default_pto_base = Duration::from_millis(999);
         let expected_pto = default_pto_base * (2_u32.pow(pto_count as u32) - 1);
-        let first_pto_datagram = datagram_sent_events[pto_count * 2 - 1];
-        let second_pto_datagram = datagram_sent_events[pto_count * 2];
-        let first_pto_datagram_jitter = datagram_sent_events_jitter[pto_count * 2 - 1];
-        let second_pto_datagram_jitter = datagram_sent_events_jitter[pto_count * 2];
+        let first_pto_datagram = datagram_sent_events[pto_count * 2];
+        let second_pto_datagram = datagram_sent_events[pto_count * 2 + 1];
+        let first_pto_datagram_jitter = datagram_sent_events_jitter[pto_count * 2];
+        let second_pto_datagram_jitter = datagram_sent_events_jitter[pto_count * 2 + 1];
         let time_since_last = first_pto_datagram - last_time;
         let time_since_last_jittered = first_pto_datagram_jitter - last_time_jittered;
         last_time = first_pto_datagram;

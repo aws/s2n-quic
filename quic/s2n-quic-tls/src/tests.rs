@@ -95,7 +95,7 @@ impl ResumptionConfig {
             .enable_session_tickets(true)?
             .add_session_ticket_key(TICKET_KEY_NAME, &TICKET_KEY, SystemTime::now())?
             .load_pem(CERT_PEM.as_bytes(), KEY_PEM.as_bytes())?
-            .set_security_policy(&s2n_tls::security::DEFAULT_TLS13)?
+            .set_security_policy(&crate::DEFAULT_POLICY)?
             .enable_quic()?
             .set_application_protocol_preference([b"h3"])?;
         config_builder.build()

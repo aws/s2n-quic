@@ -34,7 +34,7 @@ impl Limiter for AlwaysClose {
 }
 
 /// Strips the PADDING frames from every Initial packet the client sends, so each datagram
-/// carrying an Initial is smaller than `MINIMUM_MAX_DATAGRAM_SIZE`.
+/// carrying a padded Initial becomes smaller than `MINIMUM_MAX_DATAGRAM_SIZE`.
 ///
 /// Padding is written before interception and the packet length is recomputed afterwards, so the
 /// resulting datagram is a well formed, correctly encrypted Initial that is simply too small.
@@ -158,9 +158,22 @@ fn undersized_initial_client(handle: &io::Handle, model: Model) -> Result<Client
         .with_max_handshake_duration(Duration::from_secs(1))
         .expect("handshake duration is valid");
 
+    #[cfg(s2n_tls_provider)]
+    let tls = {
+        // Keep the ClientHello in one padded Initial so stripping padding makes it undersized.
+        let mut client =
+            tls::default::Client::builder().with_certificate(certificates::CERT_PEM)?;
+        client
+            .config_mut()
+            .set_security_policy(&tls::default::security::Policy::from_version("20240503")?)?;
+        client.build()?
+    };
+    #[cfg(not(s2n_tls_provider))]
+    let tls = certificates::CERT_PEM;
+
     Ok(Client::builder()
         .with_io(handle.builder().build()?)?
-        .with_tls(certificates::CERT_PEM)?
+        .with_tls(tls)?
         .with_event(tracing_events(true, model))?
         .with_limits(limits)?
         .with_random(Random::with_seed(789))?
@@ -168,7 +181,7 @@ fn undersized_initial_client(handle: &io::Handle, model: Model) -> Result<Client
         .start()?)
 }
 
-/// Drives a handshake in which every Initial the client sends is undersized, and asserts that the
+/// Drives a handshake in which every Initial the server receives is undersized, and asserts that the
 /// server discarded all of them without sending a single byte in response.
 fn undersized_initial_test<L: 'static + Limiter>(limiter: L) {
     let model = Model::default();
@@ -189,7 +202,7 @@ fn undersized_initial_test<L: 'static + Limiter>(limiter: L) {
 
         primary::spawn(async move {
             let connect = Connect::new(server_addr).with_server_name("localhost");
-            // The handshake cannot complete: every Initial the client sends is undersized and
+            // The handshake cannot complete: every Initial the server receives is undersized and
             // must be discarded. All that matters here is that the server sends nothing back.
             assert!(client.connect(connect).await.is_err());
         });
@@ -223,6 +236,10 @@ fn undersized_initial_test<L: 'static + Limiter>(limiter: L) {
 // limiter asking for address validation cannot be ran. No Retry is sent
 // to the unvalidated and potentially spoofed source address.
 #[test]
+#[cfg_attr(
+    not(s2n_tls_provider),
+    ignore = "requires a ClientHello that fits in one padded Initial"
+)]
 fn undersized_initial_elicits_no_retry() {
     undersized_initial_test(AlwaysRetry);
 }
@@ -236,6 +253,10 @@ fn undersized_initial_elicits_no_retry() {
 // The same holds for a limiter that refuses the connection. The Initial packet carrying
 // CONNECTION_CLOSE is a response, and responses to undersized Initial packets are not allowed.
 #[test]
+#[cfg_attr(
+    not(s2n_tls_provider),
+    ignore = "requires a ClientHello that fits in one padded Initial"
+)]
 fn undersized_initial_elicits_no_connection_close() {
     undersized_initial_test(AlwaysClose);
 }
@@ -282,6 +303,6 @@ fn conforming_initial_still_elicits_retry() {
     })
     .unwrap();
 
-    assert_eq!(observed.packets_sent(), ["retry"]);
+    assert_eq!(observed.packets_sent(), ["retry", "retry"]);
     assert!(observed.undersized_drop_lens().is_empty(),);
 }
