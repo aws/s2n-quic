@@ -148,7 +148,11 @@ jobs:
       - uses: camshaft/rust-cache@v1
 
       - name: Pin rustls
-        run: cargo update -p rustls --precise 0.23.47
+        run: |
+          cargo update -p rustls --precise 0.23.47
+          cargo update -p s2n-tls-tokio --precise 0.3.49
+          cargo update -p s2n-tls --precise 0.3.49
+          cargo update -p s2n-tls-sys --precise 0.3.49
 
       - name: Determine if a PR should be opened
         id: should_fix
@@ -352,7 +356,11 @@ jobs:
 
       # Temporary: rustls 0.23.48 always prefers X25519MLKEM768, which breaks the rustls tests. Remove once they are updated.
       - name: Pin rustls
-        run: cargo update -p rustls --precise 0.23.47
+        run: |
+          cargo update -p rustls --precise 0.23.47
+          cargo update -p s2n-tls-tokio --precise 0.3.49
+          cargo update -p s2n-tls --precise 0.3.49
+          cargo update -p s2n-tls-sys --precise 0.3.49
 
       # Build the tests before running to improve cross compilation speed
       - name: Run cargo/cross build
@@ -441,7 +449,11 @@ jobs:
 
       - name: Pin rustls
         shell: msys2 {0}
-        run: cargo update -p rustls --precise 0.23.47
+        run: |
+          cargo update -p rustls --precise 0.23.47
+          cargo update -p s2n-tls-tokio --precise 0.3.49
+          cargo update -p s2n-tls --precise 0.3.49
+          cargo update -p s2n-tls-sys --precise 0.3.49
 
       # Tests the workspace `default-members`, which excludes the `dc/` crates. Crates and tests
       # that can't build on the MinGW toolchains are gated in their own manifests.
@@ -477,7 +489,11 @@ jobs:
           sudo ln -s $(find /usr/bin/ -maxdepth 1 -name "llvm-symbolizer-*" | sort -V | tail -n 1) /usr/bin/llvm-symbolizer
 
       - name: Pin rustls
-        run: cargo update -p rustls --precise 0.23.47
+        run: |
+          cargo update -p rustls --precise 0.23.47
+          cargo update -p s2n-tls-tokio --precise 0.3.49
+          cargo update -p s2n-tls --precise 0.3.49
+          cargo update -p s2n-tls-sys --precise 0.3.49
 
       - name: Run Unit Tests under ASAN
         env:
@@ -509,7 +525,11 @@ jobs:
 
       # Temporary: rustls 0.23.48 always prefers X25519MLKEM768, which breaks the rustls tests. Remove once they are updated.
       - name: Pin rustls
-        run: cargo update -p rustls --precise 0.23.47
+        run: |
+          cargo update -p rustls --precise 0.23.47
+          cargo update -p s2n-tls-tokio --precise 0.3.49
+          cargo update -p s2n-tls --precise 0.3.49
+          cargo update -p s2n-tls-sys --precise 0.3.49
 
       - name: Run test (rustls)
         run: |
@@ -607,7 +627,11 @@ jobs:
 
       # Temporary: rustls 0.23.48 always prefers X25519MLKEM768, which breaks the rustls tests. Remove once they are updated.
       - name: Pin rustls
-        run: cargo update -p rustls --precise 0.23.47
+        run: |
+          cargo update -p rustls --precise 0.23.47
+          cargo update -p s2n-tls-tokio --precise 0.3.49
+          cargo update -p s2n-tls --precise 0.3.49
+          cargo update -p s2n-tls-sys --precise 0.3.49
 
       - name: Run cargo llvm-cov
         run: cargo llvm-cov --html --no-fail-fast --workspace --exclude s2n-quic-qns --all-features
@@ -894,7 +918,11 @@ jobs:
       - uses: camshaft/rust-cache@v1
 
       - name: Pin rustls
-        run: cargo update -p rustls --precise 0.23.47
+        run: |
+          cargo update -p rustls --precise 0.23.47
+          cargo update -p s2n-tls-tokio --precise 0.3.49
+          cargo update -p s2n-tls --precise 0.3.49
+          cargo update -p s2n-tls-sys --precise 0.3.49
 
       - name: Run cargo insta test
         run: |
