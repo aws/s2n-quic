@@ -61,6 +61,7 @@ impl Io {
             reuse_port,
             only_v6,
             prioritized_socket,
+            dscp,
         } = self.builder;
 
         let clock = Clock::default();
@@ -115,6 +116,10 @@ impl Io {
 
         if let Some(size) = socket_send_buffer_size {
             tx_socket.set_send_buffer_size(size)?;
+        }
+
+        if let Some(dscp) = dscp {
+            syscall::configure_dscp(&tx_socket, dscp)?;
         }
 
         if let Some(size) = socket_recv_buffer_size {
@@ -314,6 +319,7 @@ impl Io {
 
             // construct the TX side for the endpoint event loop
             socket::io::tx::Tx::new(producers, gso, mtu_config.max_mtu())
+                .with_dscp(dscp.unwrap_or(0))
         };
 
         // Notify the endpoint of the MTU that we chose

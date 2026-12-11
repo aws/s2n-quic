@@ -17,6 +17,7 @@ pub struct Tx<T: Message> {
     gso: Gso,
     max_mtu: usize,
     is_full: bool,
+    dscp: u8,
 }
 
 impl<T: Message> Tx<T> {
@@ -27,7 +28,15 @@ impl<T: Message> Tx<T> {
             gso,
             max_mtu: max_mtu.into(),
             is_full: true,
+            dscp: 0,
         }
+    }
+
+    /// Marks every message with `dscp` where the message carries the packet's TOS/traffic class
+    #[inline]
+    pub fn with_dscp(mut self, dscp: u8) -> Self {
+        self.dscp = dscp;
+        self
     }
 }
 
@@ -131,6 +140,7 @@ impl<T: Message> tx::Tx for Tx<T> {
             gso_segment: None,
             max_segments,
             max_mtu: this.max_mtu,
+            dscp: this.dscp,
             capacity,
             is_full: &mut this.is_full,
         };
@@ -189,6 +199,8 @@ pub struct TxQueue<'a, T: Message> {
     max_segments: usize,
     /// The maximum MTU for any given packet
     max_mtu: usize,
+    /// The DSCP each message is marked with
+    dscp: u8,
     /// The maximum number of packets that can be sent in the current iteration
     capacity: usize,
     /// Used to track if we have filled up the producer queue and waiting on free slots to be
@@ -427,7 +439,7 @@ impl<T: Message> tx::Queue for TxQueue<'_, T> {
         let can_gso = message.can_gso(self.max_mtu, 0);
 
         // write the message to the entry
-        let payload_len = entry.tx_write(message)?;
+        let payload_len = entry.tx_write_with_dscp(message, self.dscp)?;
 
         // if GSO is supported and we are allowed to have additional segments, store the GSO state
         // for another potential message to be written later
