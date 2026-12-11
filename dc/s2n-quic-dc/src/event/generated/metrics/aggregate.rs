@@ -44,6 +44,7 @@ mod id {
         ACCEPTOR_TCP_TLS_STARTED__SOJOURN_TIME,
         ACCEPTOR_TCP_TLS_STREAM_ENQUEUED,
         ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__SOJOURN_TIME,
+        ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__MAX_FRAGMENT_LENGTH,
         ACCEPTOR_TCP_TLS_STREAM_REJECTED,
         ACCEPTOR_TCP_TLS_STREAM_REJECTED__SOJOURN_TIME,
         ACCEPTOR_TCP_SYNTHETIC_TLS_STREAM_REJECTED,
@@ -174,6 +175,9 @@ mod id {
         STREAM_READ_SOCKET_BLOCKED__CAPACITY,
         STREAM_READ_SOCKET_ERRORED,
         STREAM_READ_SOCKET_ERRORED__CAPACITY,
+        STREAM_READ_TLS_BUFFERED,
+        STREAM_READ_TLS_BUFFERED__PLAINTEXT,
+        STREAM_READ_TLS_BUFFERED__CIPHERTEXT,
         STREAM_DECRYPT_PACKET,
         STREAM_DECRYPT_PACKET__DECRYPTED_IN_PLACE,
         STREAM_DECRYPT_PACKET__FORCED_COPY,
@@ -185,6 +189,7 @@ mod id {
         STREAM_TLS_CONNECT__ERROR,
         STREAM_TLS_CONNECT__TCP_LATENCY,
         STREAM_TLS_CONNECT__TLS_LATENCY,
+        STREAM_TLS_CONNECT__MAX_FRAGMENT_LENGTH,
         STREAM_TLS_CONNECT_ERROR,
         STREAM_CONNECT,
         STREAM_CONNECT__ERROR,
@@ -420,6 +425,8 @@ mod id {
         InfoId::ACCEPTOR_TCP_TLS_STREAM_ENQUEUED as usize;
     pub const ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__SOJOURN_TIME: usize =
         InfoId::ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__SOJOURN_TIME as usize;
+    pub const ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__MAX_FRAGMENT_LENGTH: usize =
+        InfoId::ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__MAX_FRAGMENT_LENGTH as usize;
     pub const ACCEPTOR_TCP_TLS_STREAM_REJECTED: usize =
         InfoId::ACCEPTOR_TCP_TLS_STREAM_REJECTED as usize;
     pub const ACCEPTOR_TCP_TLS_STREAM_REJECTED__SOJOURN_TIME: usize =
@@ -632,6 +639,11 @@ mod id {
     pub const STREAM_READ_SOCKET_ERRORED: usize = InfoId::STREAM_READ_SOCKET_ERRORED as usize;
     pub const STREAM_READ_SOCKET_ERRORED__CAPACITY: usize =
         InfoId::STREAM_READ_SOCKET_ERRORED__CAPACITY as usize;
+    pub const STREAM_READ_TLS_BUFFERED: usize = InfoId::STREAM_READ_TLS_BUFFERED as usize;
+    pub const STREAM_READ_TLS_BUFFERED__PLAINTEXT: usize =
+        InfoId::STREAM_READ_TLS_BUFFERED__PLAINTEXT as usize;
+    pub const STREAM_READ_TLS_BUFFERED__CIPHERTEXT: usize =
+        InfoId::STREAM_READ_TLS_BUFFERED__CIPHERTEXT as usize;
     pub const STREAM_DECRYPT_PACKET: usize = InfoId::STREAM_DECRYPT_PACKET as usize;
     pub const STREAM_DECRYPT_PACKET__DECRYPTED_IN_PLACE: usize =
         InfoId::STREAM_DECRYPT_PACKET__DECRYPTED_IN_PLACE as usize;
@@ -649,6 +661,8 @@ mod id {
         InfoId::STREAM_TLS_CONNECT__TCP_LATENCY as usize;
     pub const STREAM_TLS_CONNECT__TLS_LATENCY: usize =
         InfoId::STREAM_TLS_CONNECT__TLS_LATENCY as usize;
+    pub const STREAM_TLS_CONNECT__MAX_FRAGMENT_LENGTH: usize =
+        InfoId::STREAM_TLS_CONNECT__MAX_FRAGMENT_LENGTH as usize;
     pub const STREAM_TLS_CONNECT_ERROR: usize = InfoId::STREAM_TLS_CONNECT_ERROR as usize;
     pub const STREAM_CONNECT: usize = InfoId::STREAM_CONNECT as usize;
     pub const STREAM_CONNECT__ERROR: usize = InfoId::STREAM_CONNECT__ERROR as usize;
@@ -1034,6 +1048,7 @@ mod id {
         COUNTERS_STREAM_READ_SOCKET_FLUSHED__COMMITTED__TOTAL,
         COUNTERS_STREAM_READ_SOCKET_BLOCKED,
         COUNTERS_STREAM_READ_SOCKET_ERRORED,
+        COUNTERS_STREAM_READ_TLS_BUFFERED,
         COUNTERS_STREAM_DECRYPT_PACKET,
         COUNTERS_STREAM_TCP_CONNECT,
         COUNTERS_STREAM_TLS_CONNECT,
@@ -1200,6 +1215,8 @@ mod id {
         Counters::COUNTERS_STREAM_READ_SOCKET_BLOCKED as usize;
     pub const COUNTERS_STREAM_READ_SOCKET_ERRORED: usize =
         Counters::COUNTERS_STREAM_READ_SOCKET_ERRORED as usize;
+    pub const COUNTERS_STREAM_READ_TLS_BUFFERED: usize =
+        Counters::COUNTERS_STREAM_READ_TLS_BUFFERED as usize;
     pub const COUNTERS_STREAM_DECRYPT_PACKET: usize =
         Counters::COUNTERS_STREAM_DECRYPT_PACKET as usize;
     pub const COUNTERS_STREAM_TCP_CONNECT: usize = Counters::COUNTERS_STREAM_TCP_CONNECT as usize;
@@ -1563,6 +1580,7 @@ mod id {
         MEASURES_ACCEPTOR_TCP_FRESH_BATCH_COMPLETED__ERRORED,
         MEASURES_ACCEPTOR_TCP_STREAM_REPLACED__BUFFER_LEN,
         MEASURES_ACCEPTOR_TCP_PACKET_RECEIVED__PAYLOAD_LEN,
+        MEASURES_ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__MAX_FRAGMENT_LENGTH,
         MEASURES_ACCEPTOR_TCP_STREAM_ENQUEUED__BLOCKED_COUNT,
         MEASURES_ACCEPTOR_TCP_SOCKET_SENT__BLOCKED_COUNT_STREAM,
         MEASURES_ACCEPTOR_TCP_SOCKET_SENT__LEN,
@@ -1622,8 +1640,11 @@ mod id {
         MEASURES_STREAM_READ_SOCKET_BLOCKED__CONN,
         MEASURES_STREAM_READ_SOCKET_BLOCKED__CAPACITY,
         MEASURES_STREAM_READ_SOCKET_ERRORED__CAPACITY,
+        MEASURES_STREAM_READ_TLS_BUFFERED__PLAINTEXT,
+        MEASURES_STREAM_READ_TLS_BUFFERED__CIPHERTEXT,
         MEASURES_STREAM_DECRYPT_PACKET__FORCED_COPY,
         MEASURES_STREAM_DECRYPT_PACKET__REQUIRED_APPLICATION_BUFFER,
+        MEASURES_STREAM_TLS_CONNECT__MAX_FRAGMENT_LENGTH,
         MEASURES_STREAM_PACKET_TRANSMITTED__PACKET_LEN,
         MEASURES_STREAM_PACKET_TRANSMITTED__PAYLOAD_LEN,
         MEASURES_STREAM_PACKET_TRANSMITTED__PAYLOAD_LEN__CONN,
@@ -1715,6 +1736,8 @@ mod id {
         Measures::MEASURES_ACCEPTOR_TCP_STREAM_REPLACED__BUFFER_LEN as usize;
     pub const MEASURES_ACCEPTOR_TCP_PACKET_RECEIVED__PAYLOAD_LEN: usize =
         Measures::MEASURES_ACCEPTOR_TCP_PACKET_RECEIVED__PAYLOAD_LEN as usize;
+    pub const MEASURES_ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__MAX_FRAGMENT_LENGTH: usize =
+        Measures::MEASURES_ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__MAX_FRAGMENT_LENGTH as usize;
     pub const MEASURES_ACCEPTOR_TCP_STREAM_ENQUEUED__BLOCKED_COUNT: usize =
         Measures::MEASURES_ACCEPTOR_TCP_STREAM_ENQUEUED__BLOCKED_COUNT as usize;
     pub const MEASURES_ACCEPTOR_TCP_SOCKET_SENT__BLOCKED_COUNT_STREAM: usize =
@@ -1833,10 +1856,16 @@ mod id {
         Measures::MEASURES_STREAM_READ_SOCKET_BLOCKED__CAPACITY as usize;
     pub const MEASURES_STREAM_READ_SOCKET_ERRORED__CAPACITY: usize =
         Measures::MEASURES_STREAM_READ_SOCKET_ERRORED__CAPACITY as usize;
+    pub const MEASURES_STREAM_READ_TLS_BUFFERED__PLAINTEXT: usize =
+        Measures::MEASURES_STREAM_READ_TLS_BUFFERED__PLAINTEXT as usize;
+    pub const MEASURES_STREAM_READ_TLS_BUFFERED__CIPHERTEXT: usize =
+        Measures::MEASURES_STREAM_READ_TLS_BUFFERED__CIPHERTEXT as usize;
     pub const MEASURES_STREAM_DECRYPT_PACKET__FORCED_COPY: usize =
         Measures::MEASURES_STREAM_DECRYPT_PACKET__FORCED_COPY as usize;
     pub const MEASURES_STREAM_DECRYPT_PACKET__REQUIRED_APPLICATION_BUFFER: usize =
         Measures::MEASURES_STREAM_DECRYPT_PACKET__REQUIRED_APPLICATION_BUFFER as usize;
+    pub const MEASURES_STREAM_TLS_CONNECT__MAX_FRAGMENT_LENGTH: usize =
+        Measures::MEASURES_STREAM_TLS_CONNECT__MAX_FRAGMENT_LENGTH as usize;
     pub const MEASURES_STREAM_PACKET_TRANSMITTED__PACKET_LEN: usize =
         Measures::MEASURES_STREAM_PACKET_TRANSMITTED__PACKET_LEN as usize;
     pub const MEASURES_STREAM_PACKET_TRANSMITTED__PAYLOAD_LEN: usize =
@@ -2081,7 +2110,7 @@ mod id {
     pub const TIMERS_DC_HANDSHAKE_PROBE__LATENCY: usize =
         Timers::TIMERS_DC_HANDSHAKE_PROBE__LATENCY as usize;
 }
-static INFO: &[Info; 355usize] = &[
+static INFO: &[Info; 360usize] = &[
     info::Builder {
         id: id::ACCEPTOR_TCP_STARTED,
         name: Str::new("acceptor_tcp_started\0"),
@@ -2242,6 +2271,12 @@ static INFO: &[Info; 355usize] = &[
         id: id::ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__SOJOURN_TIME,
         name: Str::new("acceptor_tcp_tls_stream_enqueued.sojourn_time\0"),
         units: Units::Duration,
+    }
+    .build(),
+    info::Builder {
+        id: id::ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__MAX_FRAGMENT_LENGTH,
+        name: Str::new("acceptor_tcp_tls_stream_enqueued.max_fragment_length\0"),
+        units: Units::Bytes,
     }
     .build(),
     info::Builder {
@@ -3025,6 +3060,24 @@ static INFO: &[Info; 355usize] = &[
     }
     .build(),
     info::Builder {
+        id: id::STREAM_READ_TLS_BUFFERED,
+        name: Str::new("stream_read_tls_buffered\0"),
+        units: Units::None,
+    }
+    .build(),
+    info::Builder {
+        id: id::STREAM_READ_TLS_BUFFERED__PLAINTEXT,
+        name: Str::new("stream_read_tls_buffered.plaintext\0"),
+        units: Units::Bytes,
+    }
+    .build(),
+    info::Builder {
+        id: id::STREAM_READ_TLS_BUFFERED__CIPHERTEXT,
+        name: Str::new("stream_read_tls_buffered.ciphertext\0"),
+        units: Units::Bytes,
+    }
+    .build(),
+    info::Builder {
         id: id::STREAM_DECRYPT_PACKET,
         name: Str::new("stream_decrypt_packet\0"),
         units: Units::None,
@@ -3088,6 +3141,12 @@ static INFO: &[Info; 355usize] = &[
         id: id::STREAM_TLS_CONNECT__TLS_LATENCY,
         name: Str::new("stream_tls_connect.tls_latency\0"),
         units: Units::Duration,
+    }
+    .build(),
+    info::Builder {
+        id: id::STREAM_TLS_CONNECT__MAX_FRAGMENT_LENGTH,
+        name: Str::new("stream_tls_connect.max_fragment_length\0"),
+        units: Units::Bytes,
     }
     .build(),
     info::Builder {
@@ -4254,7 +4313,7 @@ pub struct ConnectionContext {
 }
 pub struct Subscriber<R: Registry> {
     #[allow(dead_code)]
-    counters: Box<[R::Counter; 118usize]>,
+    counters: Box<[R::Counter; 119usize]>,
     #[allow(dead_code)]
     bool_counters: Box<[R::BoolCounter; 25usize]>,
     #[allow(dead_code)]
@@ -4262,7 +4321,7 @@ pub struct Subscriber<R: Registry> {
     #[allow(dead_code)]
     nominal_counter_offsets: Box<[usize; 41usize]>,
     #[allow(dead_code)]
-    measures: Box<[R::Measure; 141usize]>,
+    measures: Box<[R::Measure; 145usize]>,
     #[allow(dead_code)]
     gauges: Box<[R::Gauge; 0usize]>,
     #[allow(dead_code)]
@@ -4289,11 +4348,11 @@ impl<R: Registry> Subscriber<R> {
     #[allow(unused_mut)]
     #[inline]
     pub fn new(registry: R) -> Self {
-        let mut counters = Vec::with_capacity(118usize);
+        let mut counters = Vec::with_capacity(119usize);
         let mut bool_counters = Vec::with_capacity(25usize);
         let mut nominal_counters = Vec::with_capacity(41usize);
         let mut nominal_counter_offsets = Vec::with_capacity(41usize);
-        let mut measures = Vec::with_capacity(141usize);
+        let mut measures = Vec::with_capacity(145usize);
         let mut gauges = Vec::with_capacity(0usize);
         let mut timers = Vec::with_capacity(30usize);
         let mut nominal_timers = Vec::with_capacity(0usize);
@@ -4356,6 +4415,7 @@ impl<R: Registry> Subscriber<R> {
         );
         counters.push(registry.register_counter(&INFO[id::STREAM_READ_SOCKET_BLOCKED]));
         counters.push(registry.register_counter(&INFO[id::STREAM_READ_SOCKET_ERRORED]));
+        counters.push(registry.register_counter(&INFO[id::STREAM_READ_TLS_BUFFERED]));
         counters.push(registry.register_counter(&INFO[id::STREAM_DECRYPT_PACKET]));
         counters.push(registry.register_counter(&INFO[id::STREAM_TCP_CONNECT]));
         counters.push(registry.register_counter(&INFO[id::STREAM_TLS_CONNECT]));
@@ -5086,6 +5146,10 @@ impl<R: Registry> Subscriber<R> {
             .push(registry.register_measure(&INFO[id::ACCEPTOR_TCP_STREAM_REPLACED__BUFFER_LEN]));
         measures
             .push(registry.register_measure(&INFO[id::ACCEPTOR_TCP_PACKET_RECEIVED__PAYLOAD_LEN]));
+        measures
+            .push(registry.register_measure(
+                &INFO[id::ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__MAX_FRAGMENT_LENGTH],
+            ));
         measures.push(
             registry.register_measure(&INFO[id::ACCEPTOR_TCP_STREAM_ENQUEUED__BLOCKED_COUNT]),
         );
@@ -5185,11 +5249,15 @@ impl<R: Registry> Subscriber<R> {
         measures.push(registry.register_measure(&INFO[id::STREAM_READ_SOCKET_BLOCKED__CONN]));
         measures.push(registry.register_measure(&INFO[id::STREAM_READ_SOCKET_BLOCKED__CAPACITY]));
         measures.push(registry.register_measure(&INFO[id::STREAM_READ_SOCKET_ERRORED__CAPACITY]));
+        measures.push(registry.register_measure(&INFO[id::STREAM_READ_TLS_BUFFERED__PLAINTEXT]));
+        measures.push(registry.register_measure(&INFO[id::STREAM_READ_TLS_BUFFERED__CIPHERTEXT]));
         measures.push(registry.register_measure(&INFO[id::STREAM_DECRYPT_PACKET__FORCED_COPY]));
         measures.push(
             registry
                 .register_measure(&INFO[id::STREAM_DECRYPT_PACKET__REQUIRED_APPLICATION_BUFFER]),
         );
+        measures
+            .push(registry.register_measure(&INFO[id::STREAM_TLS_CONNECT__MAX_FRAGMENT_LENGTH]));
         measures.push(registry.register_measure(&INFO[id::STREAM_PACKET_TRANSMITTED__PACKET_LEN]));
         measures.push(registry.register_measure(&INFO[id::STREAM_PACKET_TRANSMITTED__PAYLOAD_LEN]));
         measures.push(
@@ -5560,6 +5628,9 @@ impl<R: Registry> Subscriber<R> {
                 }
                 id::COUNTERS_STREAM_READ_SOCKET_ERRORED => {
                     (&INFO[id::STREAM_READ_SOCKET_ERRORED], entry)
+                }
+                id::COUNTERS_STREAM_READ_TLS_BUFFERED => {
+                    (&INFO[id::STREAM_READ_TLS_BUFFERED], entry)
                 }
                 id::COUNTERS_STREAM_DECRYPT_PACKET => (&INFO[id::STREAM_DECRYPT_PACKET], entry),
                 id::COUNTERS_STREAM_TCP_CONNECT => (&INFO[id::STREAM_TCP_CONNECT], entry),
@@ -6350,6 +6421,12 @@ impl<R: Registry> Subscriber<R> {
                     id::MEASURES_ACCEPTOR_TCP_PACKET_RECEIVED__PAYLOAD_LEN => {
                         (&INFO[id::ACCEPTOR_TCP_PACKET_RECEIVED__PAYLOAD_LEN], entry)
                     }
+                    id::MEASURES_ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__MAX_FRAGMENT_LENGTH => {
+                        (
+                            &INFO[id::ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__MAX_FRAGMENT_LENGTH],
+                            entry,
+                        )
+                    }
                     id::MEASURES_ACCEPTOR_TCP_STREAM_ENQUEUED__BLOCKED_COUNT => {
                         (&INFO[id::ACCEPTOR_TCP_STREAM_ENQUEUED__BLOCKED_COUNT], entry)
                     }
@@ -6554,6 +6631,12 @@ impl<R: Registry> Subscriber<R> {
                     id::MEASURES_STREAM_READ_SOCKET_ERRORED__CAPACITY => {
                         (&INFO[id::STREAM_READ_SOCKET_ERRORED__CAPACITY], entry)
                     }
+                    id::MEASURES_STREAM_READ_TLS_BUFFERED__PLAINTEXT => {
+                        (&INFO[id::STREAM_READ_TLS_BUFFERED__PLAINTEXT], entry)
+                    }
+                    id::MEASURES_STREAM_READ_TLS_BUFFERED__CIPHERTEXT => {
+                        (&INFO[id::STREAM_READ_TLS_BUFFERED__CIPHERTEXT], entry)
+                    }
                     id::MEASURES_STREAM_DECRYPT_PACKET__FORCED_COPY => {
                         (&INFO[id::STREAM_DECRYPT_PACKET__FORCED_COPY], entry)
                     }
@@ -6562,6 +6645,9 @@ impl<R: Registry> Subscriber<R> {
                             &INFO[id::STREAM_DECRYPT_PACKET__REQUIRED_APPLICATION_BUFFER],
                             entry,
                         )
+                    }
+                    id::MEASURES_STREAM_TLS_CONNECT__MAX_FRAGMENT_LENGTH => {
+                        (&INFO[id::STREAM_TLS_CONNECT__MAX_FRAGMENT_LENGTH], entry)
                     }
                     id::MEASURES_STREAM_PACKET_TRANSMITTED__PACKET_LEN => {
                         (&INFO[id::STREAM_PACKET_TRANSMITTED__PACKET_LEN], entry)
@@ -7278,6 +7364,11 @@ impl<R: Registry> event::Subscriber for Subscriber<R> {
             id::ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__SOJOURN_TIME,
             id::TIMERS_ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__SOJOURN_TIME,
             event.sojourn_time,
+        );
+        self.measure(
+            id::ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__MAX_FRAGMENT_LENGTH,
+            id::MEASURES_ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__MAX_FRAGMENT_LENGTH,
+            event.max_fragment_length,
         );
         let _ = event;
         let _ = meta;
@@ -8296,6 +8387,34 @@ impl<R: Registry> event::Subscriber for Subscriber<R> {
         let _ = event;
     }
     #[inline]
+    fn on_stream_read_tls_buffered(
+        &self,
+        context: &Self::ConnectionContext,
+        meta: &api::ConnectionMeta,
+        event: &api::StreamReadTlsBuffered,
+    ) {
+        #[allow(unused_imports)]
+        use api::*;
+        self.count(
+            id::STREAM_READ_TLS_BUFFERED,
+            id::COUNTERS_STREAM_READ_TLS_BUFFERED,
+            1usize,
+        );
+        self.measure(
+            id::STREAM_READ_TLS_BUFFERED__PLAINTEXT,
+            id::MEASURES_STREAM_READ_TLS_BUFFERED__PLAINTEXT,
+            event.plaintext_len,
+        );
+        self.measure(
+            id::STREAM_READ_TLS_BUFFERED__CIPHERTEXT,
+            id::MEASURES_STREAM_READ_TLS_BUFFERED__CIPHERTEXT,
+            event.ciphertext_len,
+        );
+        let _ = context;
+        let _ = meta;
+        let _ = event;
+    }
+    #[inline]
     fn on_stream_decrypt_packet(
         &self,
         context: &Self::ConnectionContext,
@@ -8373,6 +8492,11 @@ impl<R: Registry> event::Subscriber for Subscriber<R> {
             id::STREAM_TLS_CONNECT__TLS_LATENCY,
             id::TIMERS_STREAM_TLS_CONNECT__TLS_LATENCY,
             event.tls_latency,
+        );
+        self.measure(
+            id::STREAM_TLS_CONNECT__MAX_FRAGMENT_LENGTH,
+            id::MEASURES_STREAM_TLS_CONNECT__MAX_FRAGMENT_LENGTH,
+            event.max_fragment_length,
         );
         let _ = event;
         let _ = meta;

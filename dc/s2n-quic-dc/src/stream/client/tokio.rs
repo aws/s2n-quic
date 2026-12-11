@@ -915,6 +915,7 @@ where
                 remote_address: &remote_address,
                 tcp_latency: kernel_start_time.saturating_duration_since(start),
                 tls_latency: negotiate_end.saturating_duration_since(kernel_start_time),
+                max_fragment_length: connection.max_fragment_length().unwrap_or_default().into(),
             });
 
         if let Err(error) = &res {
