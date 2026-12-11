@@ -171,6 +171,9 @@ jobs:
           for workspace in $WORKSPACES; do
             echo "Running clippy on $workspace"
             cd "$workspace"
+            if cargo tree -i rustls --depth 0 >/dev/null 2>&1; then
+              cargo update -p rustls --precise 0.23.47
+            fi
             cargo clippy --all-features --all-targets --workspace $CLIPPY_FIX_FLAG -- -D warnings
             cd $GITHUB_WORKSPACE
           done
@@ -436,6 +439,10 @@ jobs:
         run: |
           find . -name 'corpus.tar.gz' -exec dirname {} ';' | xargs -L 1 bash -c 'cd "$0" && rm -rf corpus && tar xf corpus.tar.gz'
 
+      - name: Pin rustls
+        shell: msys2 {0}
+        run: cargo update -p rustls --precise 0.23.47
+
       # Tests the workspace `default-members`, which excludes the `dc/` crates. Crates and tests
       # that can't build on the MinGW toolchains are gated in their own manifests.
       - name: Run cargo test
@@ -468,6 +475,9 @@ jobs:
       - name: set llvm symbolizer
         run: |
           sudo ln -s $(find /usr/bin/ -maxdepth 1 -name "llvm-symbolizer-*" | sort -V | tail -n 1) /usr/bin/llvm-symbolizer
+
+      - name: Pin rustls
+        run: cargo update -p rustls --precise 0.23.47
 
       - name: Run Unit Tests under ASAN
         env:
@@ -882,6 +892,9 @@ jobs:
           crate: cargo-insta
 
       - uses: camshaft/rust-cache@v1
+
+      - name: Pin rustls
+        run: cargo update -p rustls --precise 0.23.47
 
       - name: Run cargo insta test
         run: |
