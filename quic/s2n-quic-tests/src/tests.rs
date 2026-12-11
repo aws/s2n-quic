@@ -52,6 +52,7 @@ mod self_test;
 mod skip_packets;
 mod slow_tls;
 mod stream_limits;
+mod stream_stopped;
 mod tls_context;
 mod undersized_initial;
 // This test uses quiche, which depends on BoringSSL. See the `boringssl` cfg in build.rs.
