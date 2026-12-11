@@ -32,6 +32,18 @@ macro_rules! key {
 
                     Self { key }
                 }
+
+                /// Prepares the key before the first seal at `packet_number`, see
+                /// [`crate::aead::fips::FipsKey::prime`].
+                #[cfg(feature = "fips")]
+                #[inline]
+                pub fn prime(
+                    &mut self,
+                    packet_number: u64,
+                    nonce_zero: impl FnOnce() -> [u8; NONCE_LEN],
+                ) -> crate::aead::Result {
+                    self.key.prime(packet_number, nonce_zero)
+                }
             }
 
             key_impl!($name, $ring_cipher, $key_size, $tag_len);
@@ -57,6 +69,17 @@ macro_rules! key_no_fips_support {
                         aead::UnboundKey::new(&$ring_cipher, secret).expect("key size verified");
                     let key = aead::LessSafeKey::new(unbound_key);
                     Self { key }
+                }
+
+                /// No-op: this key has no TLS record nonce state.
+                #[cfg(feature = "fips")]
+                #[inline]
+                pub fn prime(
+                    &mut self,
+                    _packet_number: u64,
+                    _nonce_zero: impl FnOnce() -> [u8; NONCE_LEN],
+                ) -> crate::aead::Result {
+                    Ok(())
                 }
             }
 
