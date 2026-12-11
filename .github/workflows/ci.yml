@@ -344,6 +344,10 @@ jobs:
         if: ${{ matrix.env != 'default' }}
         run: echo ${{ matrix.env }} >> $GITHUB_ENV
 
+      # Temporary: rustls 0.23.48 always prefers X25519MLKEM768, which breaks the rustls tests. Remove once they are updated.
+      - name: Pin rustls
+        run: cargo update -p rustls --precise 0.23.47
+
       # Build the tests before running to improve cross compilation speed
       - name: Run cargo/cross build
         run: |
@@ -490,6 +494,10 @@ jobs:
 
       - uses: camshaft/rust-cache@v1
 
+      # Temporary: rustls 0.23.48 always prefers X25519MLKEM768, which breaks the rustls tests. Remove once they are updated.
+      - name: Pin rustls
+        run: cargo update -p rustls --precise 0.23.47
+
       - name: Run test (rustls)
         run: |
           cargo test --no-default-features --features "provider-tls-fips provider-tls-rustls"
@@ -583,6 +591,10 @@ jobs:
 
       - name: Install cargo-llvm-cov
         run: curl -LsSf https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz | tar xzf - -C ~/.cargo/bin
+
+      # Temporary: rustls 0.23.48 always prefers X25519MLKEM768, which breaks the rustls tests. Remove once they are updated.
+      - name: Pin rustls
+        run: cargo update -p rustls --precise 0.23.47
 
       - name: Run cargo llvm-cov
         run: cargo llvm-cov --html --no-fail-fast --workspace --exclude s2n-quic-qns --all-features
