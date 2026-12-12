@@ -214,6 +214,21 @@ impl CongestionController for CubicCongestionController {
             return;
         }
 
+        if self.bytes_in_flight == 0 {
+            if let CongestionAvoidance(ref mut timing) = self.state {
+                // Sending resumes with nothing in flight, so the congestion window was not utilized
+                // until now. Record it here, as the acks for this round may not see under_utilized.
+                // The send time may be earlier than the times recorded by acks, so clamp it to
+                // them, as on_window_increase subtracts the last window increase time from it.
+                let app_limited_time = timing.app_limited_time.unwrap_or(time_sent);
+                timing.app_limited_time = Some(
+                    time_sent
+                        .max(app_limited_time)
+                        .max(timing.window_increase_time),
+                );
+            }
+        }
+
         self.bytes_in_flight
             .try_add(bytes_sent)
             .expect("bytes sent should not exceed u32::MAX");
