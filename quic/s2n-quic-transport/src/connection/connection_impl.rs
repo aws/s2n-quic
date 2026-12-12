@@ -256,6 +256,7 @@ macro_rules! transmission_context {
         $random_generator:expr,
         $subscriber:expr,
         $packet_interceptor:expr,
+        $encryption_failed:expr,
         $(,)?
     ) => {{
         let ecn = $self.path_manager[$path_id]
@@ -275,6 +276,7 @@ macro_rules! transmission_context {
             random_generator: $random_generator,
             publisher: &mut $self.event_context.publisher($timestamp, $subscriber),
             packet_interceptor: $packet_interceptor,
+            encryption_failed: $encryption_failed,
         }
     }};
 }
@@ -567,6 +569,7 @@ impl<Config: endpoint::Config> ConnectionImpl<Config> {
         random_generator: &mut Config::RandomGenerator,
         subscriber: &mut Config::EventSubscriber,
         packet_interceptor: &'a mut Config::PacketInterceptor,
+        encryption_failed: &'a mut bool,
     ) -> usize {
         let mut count = 0;
         let mut pending_paths = self.path_manager.paths_pending_validation();
@@ -600,6 +603,7 @@ impl<Config: endpoint::Config> ConnectionImpl<Config> {
                         random_generator,
                         publisher: &mut self.event_context.publisher(timestamp, subscriber),
                         packet_interceptor,
+                        encryption_failed,
                     },
                     space_manager: &mut self.space_manager,
                 })
@@ -904,6 +908,7 @@ impl<Config: endpoint::Config> connection::Trait for ConnectionImpl<Config> {
             s2n_quic_core::connection::error::as_frame(error, close_formatter, &close_context)
         {
             let mut outcome = transmission::Outcome::default();
+            let mut encryption_failed = false;
             let mut context = transmission_context!(
                 self,
                 &mut outcome,
@@ -913,6 +918,7 @@ impl<Config: endpoint::Config> connection::Trait for ConnectionImpl<Config> {
                 random_generator,
                 subscriber,
                 packet_interceptor,
+                &mut encryption_failed,
             );
 
             if let Some(packet) = self.space_manager.on_transmit_close(
@@ -929,6 +935,10 @@ impl<Config: endpoint::Config> connection::Trait for ConnectionImpl<Config> {
                 let timeout = 3 * self.current_pto();
 
                 self.close_sender.close(packet, timeout, timestamp);
+            } else if encryption_failed {
+                // The CONNECTION_CLOSE packet could not be encrypted so there is nothing to send.
+                // Discard the connection; the peer will close it when its idle timer expires.
+                self.state = ConnectionState::Finished;
             } else if cfg!(debug_assertions) {
                 panic!("missing packet spaces before sending connection close frame");
             }
@@ -1020,6 +1030,7 @@ impl<Config: endpoint::Config> connection::Trait for ConnectionImpl<Config> {
         packet_interceptor: &mut Config::PacketInterceptor,
     ) -> Result<(), ConnectionOnTransmitError> {
         let mut count = 0;
+        let mut encryption_failed = false;
 
         debug_assert!(
             !self.path_manager.is_amplification_limited(),
@@ -1053,6 +1064,7 @@ impl<Config: endpoint::Config> connection::Trait for ConnectionImpl<Config> {
                                 random_generator,
                                 subscriber,
                                 packet_interceptor,
+                                &mut encryption_failed,
                             ),
                             space_manager: &mut self.space_manager,
                         })
@@ -1074,6 +1086,7 @@ impl<Config: endpoint::Config> connection::Trait for ConnectionImpl<Config> {
                                 random_generator,
                                 subscriber,
                                 packet_interceptor,
+                                &mut encryption_failed,
                             ),
                             space_manager: &mut self.space_manager,
                         })
@@ -1128,6 +1141,7 @@ impl<Config: endpoint::Config> connection::Trait for ConnectionImpl<Config> {
                     random_generator,
                     subscriber,
                     packet_interceptor,
+                    &mut encryption_failed,
                 );
 
                 // If anything was transmitted, notify the space manager
@@ -1172,7 +1186,10 @@ impl<Config: endpoint::Config> connection::Trait for ConnectionImpl<Config> {
             }
         }
 
-        if count == 0 {
+        if encryption_failed {
+            // The endpoint closes the connection when it sees this error
+            Err(ConnectionOnTransmitError::EncryptionFailed)
+        } else if count == 0 {
             Err(ConnectionOnTransmitError::NoDatagram)
         } else {
             Ok(())

@@ -30,6 +30,7 @@ mod close_all_stream_after_endpoint_drop;
 mod connection_limits;
 mod connection_migration;
 mod deduplicate;
+mod encryption_failure;
 mod endpoint_limits;
 mod exporter;
 mod handshake_cid_rotation;
