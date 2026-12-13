@@ -21,6 +21,7 @@ pub struct Builder {
     pub(super) reuse_port: bool,
     pub(super) only_v6: bool,
     pub(super) prioritized_socket: Option<socket2::Socket>,
+    pub(super) dscp: Option<u8>,
 }
 
 impl Builder {
@@ -259,6 +260,25 @@ impl Builder {
     /// receive packets from an IPv4-mapped IPv6 address.
     pub fn with_only_v6(mut self, only_v6: bool) -> io::Result<Self> {
         self.only_v6 = only_v6;
+        Ok(self)
+    }
+
+    /// Sets the Differentiated Services Code Point (DSCP) of every packet sent
+    ///
+    /// The tx socket's TOS/traffic class is set to `dscp << 2`, and each packet that carries its
+    /// own TOS/traffic class for its ECN marking carries `dscp << 2 | ecn`, so ECN-marked packets
+    /// keep the DSCP. An IPv6 socket also sets the IPv4 TOS where the platform allows it, for
+    /// IPv4-mapped peers.
+    ///
+    /// `dscp` must be at most 63.
+    pub fn with_dscp(mut self, dscp: u8) -> io::Result<Self> {
+        if dscp > 63 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("dscp {dscp} exceeds 63"),
+            ));
+        }
+        self.dscp = Some(dscp);
         Ok(self)
     }
 
