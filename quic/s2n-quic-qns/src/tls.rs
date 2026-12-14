@@ -120,7 +120,11 @@ impl Client {
             use rustls_crate::{ClientConfig, KeyLogFile};
             use std::sync::Arc;
 
-            let mut config = ClientConfig::builder()
+            // Name the provider explicitly: the workspace can enable more than one rustls
+            // provider, and rustls won't pick a default when it does.
+            let provider = Arc::new(rustls_crate::crypto::aws_lc_rs::default_provider());
+            let mut config = ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()?
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(rustls::DisabledVerifier::new()))
                 .with_no_client_auth();

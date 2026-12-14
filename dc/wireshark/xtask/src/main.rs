@@ -143,7 +143,7 @@ impl Test {
 
             let cmd = cmd!(
                 sh,
-                "{tshark} -r {pcap} -2 -O {plugin_name_lower} -R {plugin_name_lower}"
+                "{tshark} --log-level warning -r {pcap} -2 -O {plugin_name_lower} -R {plugin_name_lower}"
             );
 
             let Ok(out) = cmd.output() else {

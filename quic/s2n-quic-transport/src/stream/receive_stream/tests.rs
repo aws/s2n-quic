@@ -3321,3 +3321,213 @@ fn receiving_into_non_empty_buffers_returns_an_error() {
         "data should not be lost when returning an error"
     );
 }
+
+/// Returns a configuration with room to fragment a stream
+///
+/// The default stream window is smaller than the span needed to reach the slot limits, which
+/// bound a count of fragments rather than a byte total.
+fn fragmentation_test_env_config(stream_type: StreamType) -> TestEnvironmentConfig {
+    let mut config: TestEnvironmentConfig = Default::default();
+    config.stream_id = StreamId::initial(config.local_endpoint_type.peer_type(), stream_type);
+    config.initial_receive_window = 64 * 1024;
+    config.desired_flow_control_window = 64 * 1024;
+    config
+}
+
+/// Feeds one-byte frames at every other offset, each opening a gap that costs a slot
+///
+/// Returns how many were accepted and the error that stopped it, if one did.
+fn fragment(test_env: &mut TestEnvironment, frames: usize) -> (usize, Option<TransportError>) {
+    for idx in 0..frames {
+        let mut events = StreamEvents::new();
+        let result = test_env.stream.on_data(
+            &stream_data(
+                test_env.stream.stream_id,
+                VarInt::from_u32((idx * 2) as u32),
+                &[1],
+                false,
+            ),
+            &mut events,
+        );
+
+        if let Err(error) = result {
+            return (idx, Some(error));
+        }
+    }
+
+    (frames, None)
+}
+
+/// A stream fragmented past its buffer's cap closes the connection
+///
+/// `buffer::Error::TooManySlots` is a local resource limit rather than a violation of an
+/// advertised window, so it maps to `INTERNAL_ERROR`.
+#[test]
+fn exceed_stream_fragmentation_limit() {
+    let mut test_env = setup_stream_test_env_with_config(fragmentation_test_env_config(
+        StreamType::Unidirectional,
+    ));
+
+    let (accepted, error) = fragment(&mut test_env, 16 * 1024);
+    let error = error.expect("the slot limit was not reached");
+
+    assert_eq!(TransportError::INTERNAL_ERROR.code, error.code);
+    // the buffer's own cap is what rejected the write, not the connection limit
+    assert_eq!("data reception error", error.reason);
+    assert!(accepted > 1024, "only {accepted} frames were accepted");
+
+    // Reset the connection after the error
+    let mut events = StreamEvents::new();
+    test_env
+        .stream
+        .on_internal_reset(connection::Error::unspecified().into(), &mut events);
+
+    assert_eq!(
+        stream_interests(&[]),
+        test_env.stream.get_stream_interests()
+    );
+    test_env.assert_pop_error();
+}
+
+/// Fragmentation is bounded across a connection's streams, not only within each one
+///
+/// Each stream has its own receive buffer, so a per-stream allowance alone is multiplied by the
+/// number of streams the peer opens while it still pays from one window. None of these streams
+/// reaches its own cap; the third is stopped by what the connection already holds.
+#[test]
+fn exceed_connection_fragmentation_limit() {
+    // comfortably inside each buffer's own cap
+    const PER_STREAM: usize = 1800;
+
+    let config = fragmentation_test_env_config(StreamType::Unidirectional);
+    let connection = IncomingConnectionFlowController::new(
+        VarInt::new(config.initial_connection_receive_window_size).unwrap(),
+        config.desired_connection_flow_control_window,
+    );
+
+    let mut first = setup_stream_test_env_on_connection(config, connection.clone());
+    let mut second = setup_stream_test_env_on_connection(
+        fragmentation_test_env_config(StreamType::Bidirectional),
+        connection.clone(),
+    );
+    let mut third = setup_stream_test_env_on_connection(config, connection.clone());
+
+    for env in [&mut first, &mut second] {
+        let (accepted, error) = fragment(env, PER_STREAM);
+        assert_eq!(PER_STREAM, accepted);
+        assert!(error.is_none(), "{error:?}");
+    }
+
+    let (accepted, error) = fragment(&mut third, 16 * 1024);
+    let error = error.expect("the connection limit was not reached");
+
+    assert_eq!(TransportError::INTERNAL_ERROR.code, error.code);
+    assert_eq!(
+        "connection stream fragmentation limit exceeded",
+        error.reason
+    );
+
+    // the third stream got a fraction of what the first two did, which a per-stream allowance
+    // would not have done
+    assert!(
+        accepted < PER_STREAM / 2,
+        "the third stream was given {accepted} slots against {PER_STREAM} each for the first two"
+    );
+    assert!(
+        connection.held_slots() > PER_STREAM * 2,
+        "{}",
+        connection.held_slots()
+    );
+}
+
+/// Contiguous data cannot reach the connection limit, at any window size
+///
+/// Holding data costs a slot per allocation region whether or not anything is fragmented, so a
+/// flat connection allowance would close a connection carrying enough unread ordered data. The
+/// limit grows with the span instead. This holds more regions than the fixed allowance alone
+/// would permit, so it only passes if the span term is doing its job.
+#[test]
+fn contiguous_data_never_trips_connection_limit() {
+    // 64 KiB regions past the first MiB, so ~5000 regions needs about 320 MiB
+    const WINDOW: u64 = 320 << 20;
+
+    let mut config = fragmentation_test_env_config(StreamType::Unidirectional);
+    config.initial_receive_window = WINDOW;
+    config.desired_flow_control_window = WINDOW as u32;
+    config.initial_connection_receive_window_size = WINDOW;
+    config.desired_connection_flow_control_window = WINDOW as u32;
+    let mut test_env = setup_stream_test_env_with_config(config);
+
+    // the harness feeds 4 KiB frames, which is too slow at this size; write 1 MiB frames directly
+    let frame = vec![0u8; 1 << 20];
+    let mut offset = 0u64;
+    while offset < WINDOW {
+        let mut events = StreamEvents::new();
+        test_env
+            .stream
+            .on_data(
+                &stream_data(
+                    test_env.stream.stream_id,
+                    VarInt::new(offset).unwrap(),
+                    &frame[..],
+                    false,
+                ),
+                &mut events,
+            )
+            .unwrap();
+        offset += frame.len() as u64;
+    }
+
+    // held and never consumed, so every region is still charged, and there are more of them
+    // than a flat allowance of 4096 would permit
+    let held = test_env.rx_connection_flow_controller.held_slots();
+    assert!(held > 4096, "{held}");
+    assert!(!test_env.rx_connection_flow_controller.slots_exceeded());
+}
+
+/// Consuming data returns slots to the connection
+///
+/// Contiguous data is used so the slots are freed by being read rather than by gaps merging on
+/// the write path.
+#[test]
+fn consuming_data_releases_connection_slots() {
+    let mut test_env = setup_stream_test_env_with_config(fragmentation_test_env_config(
+        StreamType::Unidirectional,
+    ));
+
+    // enough contiguous data to span several allocation regions, which is a slot each
+    test_env.feed_data(VarInt::from_u32(0), 32 * 1024);
+
+    let held = test_env.rx_connection_flow_controller.held_slots();
+    assert!(held >= 4, "only {held} slots were charged");
+
+    assert_eq!(32 * 1024, test_env.consume_all_data());
+
+    // one slot may remain for the region the buffer still holds
+    assert!(
+        test_env.rx_connection_flow_controller.held_slots() <= 1,
+        "{} slots still charged after draining {held}",
+        test_env.rx_connection_flow_controller.held_slots()
+    );
+}
+
+/// A stream dropped before reaching a terminal state returns its slots
+#[test]
+fn dropping_a_stream_releases_connection_slots() {
+    let config = fragmentation_test_env_config(StreamType::Unidirectional);
+    let connection = IncomingConnectionFlowController::new(
+        VarInt::new(config.initial_connection_receive_window_size).unwrap(),
+        config.desired_connection_flow_control_window,
+    );
+
+    {
+        let mut test_env = setup_stream_test_env_on_connection(config, connection.clone());
+
+        let (accepted, error) = fragment(&mut test_env, 64);
+        assert_eq!(64, accepted);
+        assert!(error.is_none(), "{error:?}");
+        assert!(connection.held_slots() >= 64, "{}", connection.held_slots());
+    }
+
+    assert_eq!(0, connection.held_slots());
+}

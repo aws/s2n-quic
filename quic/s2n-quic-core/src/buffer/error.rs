@@ -7,6 +7,8 @@ pub enum Error<E = core::convert::Infallible> {
     OutOfRange,
     /// The provided final size was invalid for the buffer's state
     InvalidFin,
+    /// The write would exceed the maximum number of slots the buffer will track
+    TooManySlots,
     /// The provided reader failed
     ReaderError(E),
 }
@@ -25,6 +27,7 @@ impl Error {
         match error {
             Error::OutOfRange => Error::OutOfRange,
             Error::InvalidFin => Error::InvalidFin,
+            Error::TooManySlots => Error::TooManySlots,
             Error::ReaderError(_) => unreachable!(),
         }
     }
@@ -41,6 +44,10 @@ impl<E: core::fmt::Display> core::fmt::Display for Error<E> {
                 f,
                 "write modifies the final offset in a non-compliant manner"
             ),
+            Self::TooManySlots => write!(
+                f,
+                "write exceeds the maximum number of slots the buffer will track"
+            ),
             Self::ReaderError(reader) => write!(f, "the provided reader failed with: {reader}"),
         }
     }
@@ -53,6 +60,7 @@ impl<E: 'static + std::error::Error + Send + Sync> From<Error<E>> for std::io::E
         let kind = match &error {
             Error::OutOfRange => std::io::ErrorKind::InvalidData,
             Error::InvalidFin => std::io::ErrorKind::InvalidData,
+            Error::TooManySlots => std::io::ErrorKind::Other,
             Error::ReaderError(_) => std::io::ErrorKind::Other,
         };
         Self::new(kind, error)
