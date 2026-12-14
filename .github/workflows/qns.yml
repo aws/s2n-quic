@@ -18,6 +18,9 @@ env:
   RUST_BACKTRACE: 1
   # This kept breaking builds so we're pinning for now. We should do our best to keep
   # up with the changes, though.
+  #
+  # The runner is checked out from WesleyRosenblum/quic-interop-runner because
+  # marten-seemann/quic-interop-runner is currently unavailable on GitHub.
   INTEROP_RUNNER_REF: bda2d276de79cd016e4d90fd57ff2d863b05abe5
   # This should be updated when updating wesleyrosenblum/quic-network-simulator
   NETWORK_SIMULATOR_REF: sha256:8057abbab7a8b382df2504ee7d1a899637eff39148b9cff5b4682580155e6f96
@@ -58,7 +61,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          repository: marten-seemann/quic-interop-runner
+          repository: WesleyRosenblum/quic-interop-runner
           ref: ${{ env.INTEROP_RUNNER_REF }}
           path: quic-interop-runner
 
@@ -165,7 +168,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          repository: marten-seemann/quic-interop-runner
+          repository: WesleyRosenblum/quic-interop-runner
           ref: ${{ env.INTEROP_RUNNER_REF }}
           path: quic-interop-runner
 
