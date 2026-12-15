@@ -759,7 +759,12 @@ impl HandshakeQueue {
 
     /// Allocate an entry that will let us wait for the handshake to complete.
     /// This entry also stores the result of the handshake (success or failure).
-    fn allocate_entry(&self, peer: SocketAddr, reason: HandshakeReason) -> Arc<Entry> {
+    fn allocate_entry(
+        &self,
+        peer: SocketAddr,
+        reason: HandshakeReason,
+        is_secret_cached: impl FnOnce() -> bool,
+    ) -> Arc<Entry> {
         let peer: SocketAddress = peer.into();
         // FIXME: Maybe limit the size of the map?
         // It's not clear what we'd do if we exceeded the limit -- at least today, we only track
@@ -769,20 +774,29 @@ impl HandshakeQueue {
         let peer_hash = self.hasher.hash_one(peer);
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let inner = &mut *guard;
+        let new_entry = || {
+            Arc::new(Entry {
+                peer,
+                handshaker: tokio::sync::OnceCell::new(),
+                by_reason: [const { AtomicU16::new(0) }; REASON_COUNT],
+            })
+        };
         let entry = match inner.table.entry(
             peer_hash,
             |e| e.peer == peer,
             |e| self.hasher.hash_one(e.peer),
         ) {
-            hashbrown::hash_table::Entry::Occupied(o) => o.get().clone(),
-            hashbrown::hash_table::Entry::Vacant(v) => v
-                .insert(Arc::new(Entry {
-                    peer,
-                    handshaker: tokio::sync::OnceCell::new(),
-                    by_reason: [const { AtomicU16::new(0) }; REASON_COUNT],
-                }))
-                .get()
-                .clone(),
+            hashbrown::hash_table::Entry::Occupied(mut o) => {
+                // If a previous handshake completed successfully and is only being held for
+                // `success_jitter`, but the map no longer has a secret for this peer (e.g., evicted
+                // after `UnknownPathSecret` on a server restart), replace the stale success entry
+                // so a fresh handshake runs instead of returning a cached `Ok(())` with no secret.
+                if matches!(o.get().handshaker.get(), Some(Ok(()))) && !is_secret_cached() {
+                    *o.get_mut() = new_entry();
+                }
+                o.get().clone()
+            }
+            hashbrown::hash_table::Entry::Vacant(v) => v.insert(new_entry()).get().clone(),
         };
         entry.by_reason[reason as usize]
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
@@ -823,7 +837,7 @@ impl HandshakeQueue {
         reason: HandshakeReason,
         server_name: Name,
     ) -> Result<(), HandshakeFailed> {
-        let entry = self.allocate_entry(peer, reason);
+        let entry = self.allocate_entry(peer, reason, || map.contains(&peer));
         let entry2 = entry.clone();
         let entry3 = entry.clone();
 
@@ -1893,25 +1907,135 @@ mod tests {
         let peer_a = "127.0.0.1:3333".parse().unwrap();
         assert_eq!(
             queue
-                .allocate_entry(peer_a, HandshakeReason::User)
+                .allocate_entry(peer_a, HandshakeReason::User, || true)
                 .by_reason[HandshakeReason::User as usize]
                 .load(Ordering::Relaxed),
             1
         );
         assert_eq!(
             queue
-                .allocate_entry(peer_a, HandshakeReason::User)
+                .allocate_entry(peer_a, HandshakeReason::User, || true)
                 .by_reason[HandshakeReason::User as usize]
                 .load(Ordering::Relaxed),
             2
         );
         assert_eq!(
             queue
-                .allocate_entry(peer_a, HandshakeReason::Periodic)
+                .allocate_entry(peer_a, HandshakeReason::Periodic, || true)
                 .by_reason[HandshakeReason::Periodic as usize]
                 .load(Ordering::Relaxed),
             1
         );
+    }
+
+    #[test]
+    fn alloc_entry_replaces_stale_success_when_secret_missing() {
+        let queue = HandshakeQueue::new(HandshakeQueueConfig::default());
+        let peer: SocketAddr = "127.0.0.1:3333".parse().unwrap();
+        let alloc = |cached| queue.allocate_entry(peer, HandshakeReason::User, || cached);
+
+        // In-flight entries coalesce even without a cached secret.
+        let entry = alloc(false);
+        assert!(Arc::ptr_eq(&entry, &alloc(false)));
+
+        // Completed successes deduplicate while cached, and are replaced once evicted.
+        entry.handshaker.set(Ok(())).unwrap();
+        assert!(Arc::ptr_eq(&entry, &alloc(true)));
+
+        let next = alloc(false);
+        assert!(!Arc::ptr_eq(&entry, &next) && next.handshaker.get().is_none());
+
+        // Late cleanup of the old entry does not remove its replacement.
+        queue.remove_entry(&entry);
+        assert!(Arc::ptr_eq(&next, &alloc(false)));
+
+        // Cached errors are never replaced (preserves error_jitter).
+        next.handshaker
+            .set(Err(HandshakeFailed(io::Error::other("err"))))
+            .unwrap();
+        assert!(Arc::ptr_eq(&next, &alloc(false)));
+    }
+
+    #[tokio::test]
+    async fn rekey_and_request_path_recover_during_success_jitter_hold() {
+        use crate::packet::secret_control::unknown_path_secret::Packet;
+        init_tracing();
+
+        let (tls, sub, name) = (
+            TestTlsProvider {},
+            NoopSubscriber {},
+            Name::from("localhost"),
+        );
+        let new_map = |key, evict| {
+            Map::new(
+                Signer::new(key),
+                100,
+                evict,
+                StdClock::default(),
+                sub.clone(),
+            )
+        };
+
+        let server = server::Provider::builder()
+            .start(
+                "127.0.0.1:0".parse().unwrap(),
+                tls.clone(),
+                sub.clone(),
+                new_map(b"s", false),
+            )
+            .await
+            .unwrap();
+        let addr = server.local_addr();
+        let client_map = new_map(b"c", true);
+        let client = client::Provider::builder()
+            .with_success_jitter(Duration::from_secs(3600))
+            .start(
+                "127.0.0.1:0".parse().unwrap(),
+                client_map.clone(),
+                tls.start_client().unwrap(),
+                sub,
+                name.clone(),
+            )
+            .unwrap();
+
+        let (peer1, _) = client
+            .handshake_with_entry(addr, name.clone())
+            .await
+            .unwrap();
+        let id1 = *peer1.id();
+
+        // UnknownPathSecret evicts id1 and triggers background re-key on the same endpoint.
+        let srt = Signer::new(b"s").sign(&id1);
+        let pkt = Packet::new_for_test(id1, &srt);
+        client_map.handle_unknown_path_secret_packet(&pkt, &addr);
+
+        let id2 = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(p) = client_map.get_untracked(addr) {
+                    if *p.id() != id1 {
+                        return *p.id();
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("background re-key swallowed during success_jitter hold");
+
+        // Request path recovers after eviction instead of failing with NotFound.
+        client_map.drop_state();
+        let (peer3, _) = client
+            .handshake_with_entry(addr, name.clone())
+            .await
+            .unwrap();
+        assert_ne!(*peer3.id(), id2);
+
+        // While the secret is still cached, success_jitter still deduplicates.
+        let dedup = client
+            .unconditionally_handshake_with_entry(addr, name)
+            .await
+            .unwrap();
+        assert_eq!(*dedup.id(), *peer3.id());
     }
 
     #[tokio::test]
