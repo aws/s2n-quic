@@ -130,7 +130,8 @@ impl<T: Absorb> Channels<T> {
             let ret = unsafe {
                 libc::syscall(
                     libc::SYS_membarrier,
-                    libc::MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED,
+                    libc::MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_RSEQ,
+                    0,
                     0,
                 )
             };
@@ -214,7 +215,8 @@ impl<T: Absorb> Channels<T> {
         let ret = unsafe {
             libc::syscall(
                 libc::SYS_membarrier,
-                libc::MEMBARRIER_CMD_PRIVATE_EXPEDITED,
+                libc::MEMBARRIER_CMD_PRIVATE_EXPEDITED_RSEQ,
+                0, // we are targeting all CPUs, so set flags and CPU to 0
                 0,
             )
         };
@@ -911,6 +913,29 @@ mod tests {
 
         let count = channels.get_mut(0, |v| v.value);
         assert_eq!(count, total_events as u64);
+    }
+
+    #[test]
+    fn test_steal_pages_while_sending() {
+        let channels = Channels::<TestAbsorber>::new();
+        let index = channels.allocate();
+        let total_events = 16 * SLOTS;
+
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                for _ in 0..total_events {
+                    channels.send_event(0);
+                }
+            });
+
+            while !writer.is_finished() {
+                channels.steal_pages();
+            }
+            writer.join().unwrap();
+        });
+
+        channels.steal_pages();
+        assert_eq!(channels.get_mut(index, |v| v.value), total_events as u64);
     }
 
     #[test]
