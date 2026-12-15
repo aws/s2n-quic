@@ -800,7 +800,14 @@ fn thread_plus_offset(offset: libc::ptrdiff_t) -> *mut std::ffi::c_void {
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn from_libc() -> std::io::Result<*mut Rseq> {
-    let _size = dlsym(c"__rseq_size")?.cast::<u32>();
+    let size = dlsym(c"__rseq_size")?.cast::<libc::c_uint>();
+    // Glibc reports zero if it did not register rseq. Its reported size can exclude
+    // the trailing padding from Rseq's alignment.
+    let min_size = std::mem::offset_of!(Rseq, flags) + std::mem::size_of::<u32>();
+    if (unsafe { size.read() } as usize) < min_size {
+        return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+    }
+
     let offset = dlsym(c"__rseq_offset")?.cast::<libc::ptrdiff_t>(); // ptrdiff_t
     let _flags = dlsym(c"__rseq_flags")?.cast::<u32>();
 
