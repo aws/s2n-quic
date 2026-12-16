@@ -1251,6 +1251,14 @@ where
         let should_evict = self.should_evict_on_unknown_path_secret()
             // FIXME: Adjust our tests to backdate/forward date entries instead?
             && (cfg!(test) || entry.age() > Duration::from_secs(10));
+
+        // Evict before requesting a background handshake so the handshake queue sees that
+        // the peer no longer has a cached secret and does not deduplicate against a stale
+        // `success_jitter` entry.
+        if should_evict {
+            self.evict(&entry, event::builder::EvictionReason::UnknownPathSecret);
+        }
+
         let scheduled_handshake = self
             .request_handshake(&entry, event::builder::HandshakeReason::Remote)
             .is_some();
@@ -1264,10 +1272,6 @@ where
                 scheduled_handshake,
             },
         );
-
-        if should_evict {
-            self.evict(&entry, event::builder::EvictionReason::UnknownPathSecret);
-        }
 
         Some(packet)
     }
