@@ -332,7 +332,7 @@ jobs:
       - name: Install rust toolchain
         id: toolchain
         run: |
-          rustup toolchain install ${{ matrix.rust }}
+          rustup toolchain install ${{ matrix.rust }} ${{ matrix.os == 'windows-latest' && '--component rustfmt' || '' }}
           rustup override set ${{ matrix.rust }}
           # if not 'native', this install the toolchain for target, otherwise it's a noop
           rustup toolchain install ${{ matrix.rust }} ${{ matrix.target != 'native' && format('--target {0}', matrix.target) || '' }}
