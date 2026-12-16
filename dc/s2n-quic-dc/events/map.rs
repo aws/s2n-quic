@@ -144,6 +144,15 @@ struct PathSecretMapAddressEntryEvicted<'a> {
     reason: EvictionReason,
 }
 
+/// Why an UnknownPathSecret packet was sent.
+#[derive(Debug, Copy, Clone)]
+enum UnknownPathSecretPacketSentReason {
+    /// A proactive notification to a peer recovered from disk.
+    Proactive,
+    /// A reply to a packet whose credential was absent from the path secret map.
+    FailedLookup,
+}
+
 #[event("path_secret_map:unknown_path_secret_packet_sent")]
 #[subject(endpoint)]
 /// Emitted when an UnknownPathSecret packet was sent
@@ -153,6 +162,9 @@ struct UnknownPathSecretPacketSent<'a> {
 
     #[snapshot("[HIDDEN]")]
     credential_id: &'a [u8],
+
+    #[nominal_counter("reason")]
+    reason: UnknownPathSecretPacketSentReason,
 }
 
 #[event("path_secret_map:unknown_path_secret_packet_received")]

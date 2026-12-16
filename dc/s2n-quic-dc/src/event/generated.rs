@@ -2245,6 +2245,7 @@ pub mod api {
     pub struct UnknownPathSecretPacketSent<'a> {
         pub peer_address: SocketAddress<'a>,
         pub credential_id: &'a [u8],
+        pub reason: UnknownPathSecretPacketSentReason,
     }
     #[cfg(any(test, feature = "testing"))]
     impl<'a> crate::event::snapshot::Fmt for UnknownPathSecretPacketSent<'a> {
@@ -2252,6 +2253,7 @@ pub mod api {
             let mut fmt = fmt.debug_struct("UnknownPathSecretPacketSent");
             fmt.field("peer_address", &self.peer_address);
             fmt.field("credential_id", &"[HIDDEN]");
+            fmt.field("reason", &self.reason);
             fmt.finish()
         }
     }
@@ -3006,6 +3008,38 @@ pub mod api {
                 Self::UnknownPathSecret { .. } => 1usize,
                 Self::Retiring { .. } => 2usize,
                 Self::LocalEndpointDropped { .. } => 3usize,
+            }
+        }
+    }
+    #[non_exhaustive]
+    #[derive(Debug, Copy, Clone)]
+    /// Why an UnknownPathSecret packet was sent.
+    pub enum UnknownPathSecretPacketSentReason {
+        #[non_exhaustive]
+        /// A proactive notification to a peer recovered from disk.
+        Proactive {},
+        #[non_exhaustive]
+        /// A reply to a packet whose credential was absent from the path secret map.
+        FailedLookup {},
+    }
+    impl aggregate::AsVariant for UnknownPathSecretPacketSentReason {
+        const VARIANTS: &'static [aggregate::info::Variant] = &[
+            aggregate::info::variant::Builder {
+                name: aggregate::info::Str::new("PROACTIVE\0"),
+                id: 0usize,
+            }
+            .build(),
+            aggregate::info::variant::Builder {
+                name: aggregate::info::Str::new("FAILED_LOOKUP\0"),
+                id: 1usize,
+            }
+            .build(),
+        ];
+        #[inline]
+        fn variant_idx(&self) -> usize {
+            match self {
+                Self::Proactive { .. } => 0usize,
+                Self::FailedLookup { .. } => 1usize,
             }
         }
     }
@@ -4494,12 +4528,14 @@ pub mod tracing {
             let api::UnknownPathSecretPacketSent {
                 peer_address,
                 credential_id,
+                reason,
             } = event;
             tracing::event!(
                 target : "unknown_path_secret_packet_sent", parent : parent,
                 tracing::Level::DEBUG, { peer_address =
                 tracing::field::debug(peer_address), credential_id =
-                tracing::field::debug(credential_id) }
+                tracing::field::debug(credential_id), reason =
+                tracing::field::debug(reason) }
             );
         }
         #[inline]
@@ -7071,6 +7107,7 @@ pub mod builder {
     pub struct UnknownPathSecretPacketSent<'a> {
         pub peer_address: SocketAddress<'a>,
         pub credential_id: &'a [u8],
+        pub reason: UnknownPathSecretPacketSentReason,
     }
     impl<'a> IntoEvent<api::UnknownPathSecretPacketSent<'a>> for UnknownPathSecretPacketSent<'a> {
         #[inline]
@@ -7078,10 +7115,12 @@ pub mod builder {
             let UnknownPathSecretPacketSent {
                 peer_address,
                 credential_id,
+                reason,
             } = self;
             api::UnknownPathSecretPacketSent {
                 peer_address: peer_address.into_event(),
                 credential_id: credential_id.into_event(),
+                reason: reason.into_event(),
             }
         }
     }
@@ -7776,6 +7815,24 @@ pub mod builder {
                 Self::UnknownPathSecret => UnknownPathSecret {},
                 Self::Retiring => Retiring {},
                 Self::LocalEndpointDropped => LocalEndpointDropped {},
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    /// Why an UnknownPathSecret packet was sent.
+    pub enum UnknownPathSecretPacketSentReason {
+        /// A proactive notification to a peer recovered from disk.
+        Proactive,
+        /// A reply to a packet whose credential was absent from the path secret map.
+        FailedLookup,
+    }
+    impl IntoEvent<api::UnknownPathSecretPacketSentReason> for UnknownPathSecretPacketSentReason {
+        #[inline]
+        fn into_event(self) -> api::UnknownPathSecretPacketSentReason {
+            use api::UnknownPathSecretPacketSentReason::*;
+            match self {
+                Self::Proactive => Proactive {},
+                Self::FailedLookup => FailedLookup {},
             }
         }
     }

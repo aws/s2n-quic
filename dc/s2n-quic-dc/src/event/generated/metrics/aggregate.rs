@@ -288,6 +288,7 @@ mod id {
         PATH_SECRET_MAP_ADDRESS_ENTRY_EVICTED__REASON,
         UNKNOWN_PATH_SECRET_PACKET_SENT,
         UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL,
+        UNKNOWN_PATH_SECRET_PACKET_SENT__REASON,
         UNKNOWN_PATH_SECRET_PACKET_RECEIVED,
         UNKNOWN_PATH_SECRET_PACKET_RECEIVED__PEER_ADDRESS__PROTOCOL,
         UNKNOWN_PATH_SECRET_PACKET_ACCEPTED,
@@ -829,6 +830,8 @@ mod id {
         InfoId::UNKNOWN_PATH_SECRET_PACKET_SENT as usize;
     pub const UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL: usize =
         InfoId::UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL as usize;
+    pub const UNKNOWN_PATH_SECRET_PACKET_SENT__REASON: usize =
+        InfoId::UNKNOWN_PATH_SECRET_PACKET_SENT__REASON as usize;
     pub const UNKNOWN_PATH_SECRET_PACKET_RECEIVED: usize =
         InfoId::UNKNOWN_PATH_SECRET_PACKET_RECEIVED as usize;
     pub const UNKNOWN_PATH_SECRET_PACKET_RECEIVED__PEER_ADDRESS__PROTOCOL: usize =
@@ -1453,6 +1456,7 @@ mod id {
         NOMINAL_COUNTERS_PATH_SECRET_MAP_ADDRESS_ENTRY_EVICTED__PEER_ADDRESS__PROTOCOL,
         NOMINAL_COUNTERS_PATH_SECRET_MAP_ADDRESS_ENTRY_EVICTED__REASON,
         NOMINAL_COUNTERS_UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL,
+        NOMINAL_COUNTERS_UNKNOWN_PATH_SECRET_PACKET_SENT__REASON,
         NOMINAL_COUNTERS_UNKNOWN_PATH_SECRET_PACKET_RECEIVED__PEER_ADDRESS__PROTOCOL,
         NOMINAL_COUNTERS_UNKNOWN_PATH_SECRET_PACKET_ACCEPTED__PEER_ADDRESS__PROTOCOL,
         NOMINAL_COUNTERS_UNKNOWN_PATH_SECRET_PACKET_REJECTED__PEER_ADDRESS__PROTOCOL,
@@ -1526,6 +1530,8 @@ mod id {
     pub const NOMINAL_COUNTERS_UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL: usize =
         NominalCounters::NOMINAL_COUNTERS_UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL
             as usize;
+    pub const NOMINAL_COUNTERS_UNKNOWN_PATH_SECRET_PACKET_SENT__REASON: usize =
+        NominalCounters::NOMINAL_COUNTERS_UNKNOWN_PATH_SECRET_PACKET_SENT__REASON as usize;
     pub const NOMINAL_COUNTERS_UNKNOWN_PATH_SECRET_PACKET_RECEIVED__PEER_ADDRESS__PROTOCOL: usize = NominalCounters::NOMINAL_COUNTERS_UNKNOWN_PATH_SECRET_PACKET_RECEIVED__PEER_ADDRESS__PROTOCOL
         as usize;
     pub const NOMINAL_COUNTERS_UNKNOWN_PATH_SECRET_PACKET_ACCEPTED__PEER_ADDRESS__PROTOCOL: usize = NominalCounters::NOMINAL_COUNTERS_UNKNOWN_PATH_SECRET_PACKET_ACCEPTED__PEER_ADDRESS__PROTOCOL
@@ -2110,7 +2116,7 @@ mod id {
     pub const TIMERS_DC_HANDSHAKE_PROBE__LATENCY: usize =
         Timers::TIMERS_DC_HANDSHAKE_PROBE__LATENCY as usize;
 }
-static INFO: &[Info; 360usize] = &[
+static INFO: &[Info; 361usize] = &[
     info::Builder {
         id: id::ACCEPTOR_TCP_STARTED,
         name: Str::new("acceptor_tcp_started\0"),
@@ -3738,6 +3744,12 @@ static INFO: &[Info; 360usize] = &[
     }
     .build(),
     info::Builder {
+        id: id::UNKNOWN_PATH_SECRET_PACKET_SENT__REASON,
+        name: Str::new("unknown_path_secret_packet_sent.reason\0"),
+        units: Units::None,
+    }
+    .build(),
+    info::Builder {
         id: id::UNKNOWN_PATH_SECRET_PACKET_RECEIVED,
         name: Str::new("unknown_path_secret_packet_received\0"),
         units: Units::None,
@@ -4319,7 +4331,7 @@ pub struct Subscriber<R: Registry> {
     #[allow(dead_code)]
     nominal_counters: Box<[R::NominalCounter]>,
     #[allow(dead_code)]
-    nominal_counter_offsets: Box<[usize; 41usize]>,
+    nominal_counter_offsets: Box<[usize; 42usize]>,
     #[allow(dead_code)]
     measures: Box<[R::Measure; 145usize]>,
     #[allow(dead_code)]
@@ -4350,8 +4362,8 @@ impl<R: Registry> Subscriber<R> {
     pub fn new(registry: R) -> Self {
         let mut counters = Vec::with_capacity(119usize);
         let mut bool_counters = Vec::with_capacity(25usize);
-        let mut nominal_counters = Vec::with_capacity(41usize);
-        let mut nominal_counter_offsets = Vec::with_capacity(41usize);
+        let mut nominal_counters = Vec::with_capacity(42usize);
+        let mut nominal_counter_offsets = Vec::with_capacity(42usize);
         let mut measures = Vec::with_capacity(145usize);
         let mut gauges = Vec::with_capacity(0usize);
         let mut timers = Vec::with_capacity(30usize);
@@ -4894,6 +4906,19 @@ impl<R: Registry> Subscriber<R> {
                 for variant in <SocketAddress as AsVariant>::VARIANTS.iter() {
                     nominal_counters.push(registry.register_nominal_counter(
                         &INFO[id::UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL],
+                        variant,
+                    ));
+                    count += 1;
+                }
+                debug_assert_ne!(count, 0, "field type needs at least one variant");
+                nominal_counter_offsets.push(offset);
+            }
+            {
+                let offset = nominal_counters.len();
+                let mut count = 0;
+                for variant in <UnknownPathSecretPacketSentReason as AsVariant>::VARIANTS.iter() {
+                    nominal_counters.push(registry.register_nominal_counter(
+                        &INFO[id::UNKNOWN_PATH_SECRET_PACKET_SENT__REASON],
                         variant,
                     ));
                     count += 1;
@@ -6179,6 +6204,17 @@ impl<R: Registry> Subscriber<R> {
                             .nominal_counters[offset..offset + variants.len()];
                         (
                             &INFO[id::UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL],
+                            entries,
+                            variants,
+                        )
+                    }
+                    id::NOMINAL_COUNTERS_UNKNOWN_PATH_SECRET_PACKET_SENT__REASON => {
+                        let offset = *entry;
+                        let variants = <UnknownPathSecretPacketSentReason as AsVariant>::VARIANTS;
+                        let entries = &self
+                            .nominal_counters[offset..offset + variants.len()];
+                        (
+                            &INFO[id::UNKNOWN_PATH_SECRET_PACKET_SENT__REASON],
                             entries,
                             variants,
                         )
@@ -9509,6 +9545,11 @@ impl<R: Registry> event::Subscriber for Subscriber<R> {
             id::UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL,
             id::NOMINAL_COUNTERS_UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL,
             &event.peer_address,
+        );
+        self.count_nominal(
+            id::UNKNOWN_PATH_SECRET_PACKET_SENT__REASON,
+            id::NOMINAL_COUNTERS_UNKNOWN_PATH_SECRET_PACKET_SENT__REASON,
+            &event.reason,
         );
         let _ = event;
         let _ = meta;

@@ -284,6 +284,7 @@ mod id {
         PATH_SECRET_MAP_ADDRESS_ENTRY_EVICTED__REASON,
         UNKNOWN_PATH_SECRET_PACKET_SENT,
         UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL,
+        UNKNOWN_PATH_SECRET_PACKET_SENT__REASON,
         UNKNOWN_PATH_SECRET_PACKET_RECEIVED,
         UNKNOWN_PATH_SECRET_PACKET_RECEIVED__PEER_ADDRESS__PROTOCOL,
         UNKNOWN_PATH_SECRET_PACKET_ACCEPTED,
@@ -825,6 +826,8 @@ mod id {
         InfoId::UNKNOWN_PATH_SECRET_PACKET_SENT as usize;
     pub const UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL: usize =
         InfoId::UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL as usize;
+    pub const UNKNOWN_PATH_SECRET_PACKET_SENT__REASON: usize =
+        InfoId::UNKNOWN_PATH_SECRET_PACKET_SENT__REASON as usize;
     pub const UNKNOWN_PATH_SECRET_PACKET_RECEIVED: usize =
         InfoId::UNKNOWN_PATH_SECRET_PACKET_RECEIVED as usize;
     pub const UNKNOWN_PATH_SECRET_PACKET_RECEIVED__PEER_ADDRESS__PROTOCOL: usize =
@@ -1765,6 +1768,9 @@ mod counter {
                     id::UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL => {
                         Self(unknown_path_secret_packet_sent__peer_address__protocol)
                     }
+                    id::UNKNOWN_PATH_SECRET_PACKET_SENT__REASON => {
+                        Self(unknown_path_secret_packet_sent__reason)
+                    }
                     id::UNKNOWN_PATH_SECRET_PACKET_RECEIVED__PEER_ADDRESS__PROTOCOL => {
                         Self(unknown_path_secret_packet_received__peer_address__protocol)
                     }
@@ -1984,6 +1990,13 @@ mod counter {
                 #[link_name =
             s2n_quic_dc__event__counter__nominal__unknown_path_secret_packet_sent__peer_address__protocol]
                 fn unknown_path_secret_packet_sent__peer_address__protocol(
+                    value: u64,
+                    variant: u64,
+                    variant_name: &info::Str,
+                );
+                #[link_name =
+            s2n_quic_dc__event__counter__nominal__unknown_path_secret_packet_sent__reason]
+                fn unknown_path_secret_packet_sent__reason(
                     value: u64,
                     variant: u64,
                     variant_name: &info::Str,
