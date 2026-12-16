@@ -283,6 +283,8 @@ async fn accept_conn<Sub: event::Subscriber + Clone>(
     // state below. Right now though we're continuing to use s2n-tls for maintaining relevant
     // state.
 
+    let max_fragment_length = connection.max_fragment_length().unwrap_or_default().into();
+
     let mut stream_builder = crate::stream::tls::build_stream(
         kernel_accept_time,
         remote_addr.into(),
@@ -305,6 +307,7 @@ async fn accept_conn<Sub: event::Subscriber + Clone>(
                     .clock()
                     .get_time()
                     .saturating_duration_since(kernel_accept_time),
+                max_fragment_length,
             });
     }
 

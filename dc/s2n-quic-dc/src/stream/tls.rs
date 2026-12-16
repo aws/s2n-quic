@@ -165,6 +165,10 @@ impl S2nTlsConnection {
             .map(str::to_string)
     }
 
+    pub fn max_fragment_length(&self) -> Option<u16> {
+        (*self.lock().0).as_mut().max_fragment_length().ok()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, (Conn, ReadState)> {
         #[expect(
             clippy::unwrap_used,
