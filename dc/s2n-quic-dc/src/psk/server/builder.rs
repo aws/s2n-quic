@@ -10,7 +10,9 @@ use crate::{
 };
 use s2n_quic::provider::{event::Subscriber as Sub, tls::Provider as Prov};
 use s2n_quic_dc_metrics::Registry;
-use std::{net::SocketAddr, os::fd::OwnedFd, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr, os::fd::OwnedFd, sync::Arc, thread::available_parallelism, time::Duration,
+};
 
 use super::Provider;
 
@@ -46,6 +48,15 @@ impl s2n_quic::provider::endpoint_limits::Limiter for TestEndpointLimiter {
     }
 }
 
+/// Set to a min of either three threads or num_cpus / 2
+fn default_thread_count() -> usize {
+    let half_cpu_count = available_parallelism()
+        .map(|n| n.get() / 2)
+        .unwrap_or_default();
+
+    std::cmp::min(DEFAULT_THREAD_COUNT, half_cpu_count)
+}
+
 impl Default for Builder<s2n_quic::provider::event::default::Subscriber> {
     fn default() -> Self {
         Self {
@@ -57,7 +68,7 @@ impl Default for Builder<s2n_quic::provider::event::default::Subscriber> {
             pto_jitter_percentage: DEFAULT_PTO_JITTER_PERCENTAGE,
             #[cfg(any(test, feature = "testing"))]
             endpoint_limits: None,
-            thread_offload_count: DEFAULT_THREAD_COUNT,
+            thread_offload_count: default_thread_count(),
             registry: None,
             attach_reuseport_ebpf: None,
         }
