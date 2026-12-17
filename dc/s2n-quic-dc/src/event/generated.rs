@@ -226,6 +226,8 @@ pub mod api {
         /// The amount of time the TCP stream spent on handshaking before enqueuing to the application
         /// since being accepted from the kernel
         pub sojourn_time: core::time::Duration,
+        /// The maximum payload s2n-tls writes in one TLS record on the connection
+        pub max_fragment_length: usize,
     }
     #[cfg(any(test, feature = "testing"))]
     impl<'a> crate::event::snapshot::Fmt for AcceptorTcpTlsStreamEnqueued<'a> {
@@ -233,6 +235,7 @@ pub mod api {
             let mut fmt = fmt.debug_struct("AcceptorTcpTlsStreamEnqueued");
             fmt.field("remote_address", &self.remote_address);
             fmt.field("sojourn_time", &self.sojourn_time);
+            fmt.field("max_fragment_length", &self.max_fragment_length);
             fmt.finish()
         }
     }
@@ -1347,6 +1350,29 @@ pub mod api {
     }
     #[derive(Clone, Debug)]
     #[non_exhaustive]
+    /// Emitted when a TLS stream reads from s2n-tls without new socket data because s2n-tls
+    /// still holds data from an earlier read.
+    pub struct StreamReadTlsBuffered {
+        /// The number of decrypted bytes s2n-tls held
+        pub plaintext_len: usize,
+        /// The number of bytes s2n-tls had taken from the socket but not decrypted, which can include
+        /// an incomplete record
+        pub ciphertext_len: usize,
+    }
+    #[cfg(any(test, feature = "testing"))]
+    impl crate::event::snapshot::Fmt for StreamReadTlsBuffered {
+        fn fmt(&self, fmt: &mut core::fmt::Formatter) -> core::fmt::Result {
+            let mut fmt = fmt.debug_struct("StreamReadTlsBuffered");
+            fmt.field("plaintext_len", &self.plaintext_len);
+            fmt.field("ciphertext_len", &self.ciphertext_len);
+            fmt.finish()
+        }
+    }
+    impl Event for StreamReadTlsBuffered {
+        const NAME: &'static str = "stream:read_tls_buffered";
+    }
+    #[derive(Clone, Debug)]
+    #[non_exhaustive]
     pub struct StreamDecryptPacket {
         /// Did we decrypt the packet in place, or were we able to merge the copy and decrypt?
         pub decrypted_in_place: bool,
@@ -1404,6 +1430,8 @@ pub mod api {
         pub remote_address: SocketAddress<'a>,
         pub tcp_latency: core::time::Duration,
         pub tls_latency: core::time::Duration,
+        /// The maximum payload s2n-tls writes in one TLS record on the connection
+        pub max_fragment_length: usize,
     }
     #[cfg(any(test, feature = "testing"))]
     impl<'a> crate::event::snapshot::Fmt for StreamTlsConnect<'a> {
@@ -1413,6 +1441,7 @@ pub mod api {
             fmt.field("remote_address", &self.remote_address);
             fmt.field("tcp_latency", &self.tcp_latency);
             fmt.field("tls_latency", &self.tls_latency);
+            fmt.field("max_fragment_length", &self.max_fragment_length);
             fmt.finish()
         }
     }
@@ -2216,6 +2245,7 @@ pub mod api {
     pub struct UnknownPathSecretPacketSent<'a> {
         pub peer_address: SocketAddress<'a>,
         pub credential_id: &'a [u8],
+        pub reason: UnknownPathSecretPacketSentReason,
     }
     #[cfg(any(test, feature = "testing"))]
     impl<'a> crate::event::snapshot::Fmt for UnknownPathSecretPacketSent<'a> {
@@ -2223,6 +2253,7 @@ pub mod api {
             let mut fmt = fmt.debug_struct("UnknownPathSecretPacketSent");
             fmt.field("peer_address", &self.peer_address);
             fmt.field("credential_id", &"[HIDDEN]");
+            fmt.field("reason", &self.reason);
             fmt.finish()
         }
     }
@@ -2711,6 +2742,10 @@ pub mod api {
         pub handshake_requests_skipped: usize,
         /// How long we kept the handshake lock held (this blocks completing handshakes).
         pub handshake_lock_duration: core::time::Duration,
+        /// Entries inserted since the previous cycle, or zero unless this cycle journaled
+        pub entries_inserted: u64,
+        /// Entries handed to the entry consumer, or zero unless this cycle journaled
+        pub entries_journaled: u64,
         /// Total duration of a cycle.
         pub duration: core::time::Duration,
     }
@@ -2775,6 +2810,8 @@ pub mod api {
                 &self.handshake_requests_skipped,
             );
             fmt.field("handshake_lock_duration", &self.handshake_lock_duration);
+            fmt.field("entries_inserted", &self.entries_inserted);
+            fmt.field("entries_journaled", &self.entries_journaled);
             fmt.field("duration", &self.duration);
             fmt.finish()
         }
@@ -2971,6 +3008,38 @@ pub mod api {
                 Self::UnknownPathSecret { .. } => 1usize,
                 Self::Retiring { .. } => 2usize,
                 Self::LocalEndpointDropped { .. } => 3usize,
+            }
+        }
+    }
+    #[non_exhaustive]
+    #[derive(Debug, Copy, Clone)]
+    /// Why an UnknownPathSecret packet was sent.
+    pub enum UnknownPathSecretPacketSentReason {
+        #[non_exhaustive]
+        /// A proactive notification to a peer recovered from disk.
+        Proactive {},
+        #[non_exhaustive]
+        /// A reply to a packet whose credential was absent from the path secret map.
+        FailedLookup {},
+    }
+    impl aggregate::AsVariant for UnknownPathSecretPacketSentReason {
+        const VARIANTS: &'static [aggregate::info::Variant] = &[
+            aggregate::info::variant::Builder {
+                name: aggregate::info::Str::new("PROACTIVE\0"),
+                id: 0usize,
+            }
+            .build(),
+            aggregate::info::variant::Builder {
+                name: aggregate::info::Str::new("FAILED_LOOKUP\0"),
+                id: 1usize,
+            }
+            .build(),
+        ];
+        #[inline]
+        fn variant_idx(&self) -> usize {
+            match self {
+                Self::Proactive { .. } => 0usize,
+                Self::FailedLookup { .. } => 1usize,
             }
         }
     }
@@ -3191,12 +3260,14 @@ pub mod tracing {
             let api::AcceptorTcpTlsStreamEnqueued {
                 remote_address,
                 sojourn_time,
+                max_fragment_length,
             } = event;
             tracing::event!(
                 target : "acceptor_tcp_tls_stream_enqueued", parent : parent,
                 tracing::Level::DEBUG, { remote_address =
                 tracing::field::debug(remote_address), sojourn_time =
-                tracing::field::debug(sojourn_time) }
+                tracing::field::debug(sojourn_time), max_fragment_length =
+                tracing::field::debug(max_fragment_length) }
             );
         }
         #[inline]
@@ -3860,6 +3931,24 @@ pub mod tracing {
             );
         }
         #[inline]
+        fn on_stream_read_tls_buffered(
+            &self,
+            context: &Self::ConnectionContext,
+            _meta: &api::ConnectionMeta,
+            event: &api::StreamReadTlsBuffered,
+        ) {
+            let id = context.id();
+            let api::StreamReadTlsBuffered {
+                plaintext_len,
+                ciphertext_len,
+            } = event;
+            tracing::event!(
+                target : "stream_read_tls_buffered", parent : id, tracing::Level::DEBUG,
+                { plaintext_len = tracing::field::debug(plaintext_len), ciphertext_len =
+                tracing::field::debug(ciphertext_len) }
+            );
+        }
+        #[inline]
         fn on_stream_decrypt_packet(
             &self,
             context: &Self::ConnectionContext,
@@ -3898,13 +3987,15 @@ pub mod tracing {
                 remote_address,
                 tcp_latency,
                 tls_latency,
+                max_fragment_length,
             } = event;
             tracing::event!(
                 target : "stream_tls_connect", parent : parent, tracing::Level::DEBUG, {
                 error = tracing::field::debug(error), remote_address =
                 tracing::field::debug(remote_address), tcp_latency =
                 tracing::field::debug(tcp_latency), tls_latency =
-                tracing::field::debug(tls_latency) }
+                tracing::field::debug(tls_latency), max_fragment_length =
+                tracing::field::debug(max_fragment_length) }
             );
         }
         #[inline]
@@ -4437,12 +4528,14 @@ pub mod tracing {
             let api::UnknownPathSecretPacketSent {
                 peer_address,
                 credential_id,
+                reason,
             } = event;
             tracing::event!(
                 target : "unknown_path_secret_packet_sent", parent : parent,
                 tracing::Level::DEBUG, { peer_address =
                 tracing::field::debug(peer_address), credential_id =
-                tracing::field::debug(credential_id) }
+                tracing::field::debug(credential_id), reason =
+                tracing::field::debug(reason) }
             );
         }
         #[inline]
@@ -4841,6 +4934,8 @@ pub mod tracing {
                 handshake_requests,
                 handshake_requests_skipped,
                 handshake_lock_duration,
+                entries_inserted,
+                entries_journaled,
                 duration,
             } = event;
             tracing::event!(
@@ -4878,7 +4973,9 @@ pub mod tracing {
                 handshake_requests_skipped =
                 tracing::field::debug(handshake_requests_skipped),
                 handshake_lock_duration = tracing::field::debug(handshake_lock_duration),
-                duration = tracing::field::debug(duration) }
+                entries_inserted = tracing::field::debug(entries_inserted),
+                entries_journaled = tracing::field::debug(entries_journaled), duration =
+                tracing::field::debug(duration) }
             );
         }
         #[inline]
@@ -5178,6 +5275,8 @@ pub mod builder {
         /// The amount of time the TCP stream spent on handshaking before enqueuing to the application
         /// since being accepted from the kernel
         pub sojourn_time: core::time::Duration,
+        /// The maximum payload s2n-tls writes in one TLS record on the connection
+        pub max_fragment_length: usize,
     }
     impl<'a> IntoEvent<api::AcceptorTcpTlsStreamEnqueued<'a>> for AcceptorTcpTlsStreamEnqueued<'a> {
         #[inline]
@@ -5185,10 +5284,12 @@ pub mod builder {
             let AcceptorTcpTlsStreamEnqueued {
                 remote_address,
                 sojourn_time,
+                max_fragment_length,
             } = self;
             api::AcceptorTcpTlsStreamEnqueued {
                 remote_address: remote_address.into_event(),
                 sojourn_time: sojourn_time.into_event(),
+                max_fragment_length: max_fragment_length.into_event(),
             }
         }
     }
@@ -6178,6 +6279,29 @@ pub mod builder {
         }
     }
     #[derive(Clone, Debug)]
+    /// Emitted when a TLS stream reads from s2n-tls without new socket data because s2n-tls
+    /// still holds data from an earlier read.
+    pub struct StreamReadTlsBuffered {
+        /// The number of decrypted bytes s2n-tls held
+        pub plaintext_len: usize,
+        /// The number of bytes s2n-tls had taken from the socket but not decrypted, which can include
+        /// an incomplete record
+        pub ciphertext_len: usize,
+    }
+    impl IntoEvent<api::StreamReadTlsBuffered> for StreamReadTlsBuffered {
+        #[inline]
+        fn into_event(self) -> api::StreamReadTlsBuffered {
+            let StreamReadTlsBuffered {
+                plaintext_len,
+                ciphertext_len,
+            } = self;
+            api::StreamReadTlsBuffered {
+                plaintext_len: plaintext_len.into_event(),
+                ciphertext_len: ciphertext_len.into_event(),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
     pub struct StreamDecryptPacket {
         /// Did we decrypt the packet in place, or were we able to merge the copy and decrypt?
         pub decrypted_in_place: bool,
@@ -6230,6 +6354,8 @@ pub mod builder {
         pub remote_address: &'a s2n_quic_core::inet::SocketAddress,
         pub tcp_latency: core::time::Duration,
         pub tls_latency: core::time::Duration,
+        /// The maximum payload s2n-tls writes in one TLS record on the connection
+        pub max_fragment_length: usize,
     }
     impl<'a> IntoEvent<api::StreamTlsConnect<'a>> for StreamTlsConnect<'a> {
         #[inline]
@@ -6239,12 +6365,14 @@ pub mod builder {
                 remote_address,
                 tcp_latency,
                 tls_latency,
+                max_fragment_length,
             } = self;
             api::StreamTlsConnect {
                 error: error.into_event(),
                 remote_address: remote_address.into_event(),
                 tcp_latency: tcp_latency.into_event(),
                 tls_latency: tls_latency.into_event(),
+                max_fragment_length: max_fragment_length.into_event(),
             }
         }
     }
@@ -6979,6 +7107,7 @@ pub mod builder {
     pub struct UnknownPathSecretPacketSent<'a> {
         pub peer_address: SocketAddress<'a>,
         pub credential_id: &'a [u8],
+        pub reason: UnknownPathSecretPacketSentReason,
     }
     impl<'a> IntoEvent<api::UnknownPathSecretPacketSent<'a>> for UnknownPathSecretPacketSent<'a> {
         #[inline]
@@ -6986,10 +7115,12 @@ pub mod builder {
             let UnknownPathSecretPacketSent {
                 peer_address,
                 credential_id,
+                reason,
             } = self;
             api::UnknownPathSecretPacketSent {
                 peer_address: peer_address.into_event(),
                 credential_id: credential_id.into_event(),
+                reason: reason.into_event(),
             }
         }
     }
@@ -7481,6 +7612,10 @@ pub mod builder {
         pub handshake_requests_skipped: usize,
         /// How long we kept the handshake lock held (this blocks completing handshakes).
         pub handshake_lock_duration: core::time::Duration,
+        /// Entries inserted since the previous cycle, or zero unless this cycle journaled
+        pub entries_inserted: u64,
+        /// Entries handed to the entry consumer, or zero unless this cycle journaled
+        pub entries_journaled: u64,
         /// Total duration of a cycle.
         pub duration: core::time::Duration,
     }
@@ -7509,6 +7644,8 @@ pub mod builder {
                 handshake_requests,
                 handshake_requests_skipped,
                 handshake_lock_duration,
+                entries_inserted,
+                entries_journaled,
                 duration,
             } = self;
             api::PathSecretMapCleanerCycled {
@@ -7539,6 +7676,8 @@ pub mod builder {
                 handshake_requests: handshake_requests.into_event(),
                 handshake_requests_skipped: handshake_requests_skipped.into_event(),
                 handshake_lock_duration: handshake_lock_duration.into_event(),
+                entries_inserted: entries_inserted.into_event(),
+                entries_journaled: entries_journaled.into_event(),
                 duration: duration.into_event(),
             }
         }
@@ -7676,6 +7815,24 @@ pub mod builder {
                 Self::UnknownPathSecret => UnknownPathSecret {},
                 Self::Retiring => Retiring {},
                 Self::LocalEndpointDropped => LocalEndpointDropped {},
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    /// Why an UnknownPathSecret packet was sent.
+    pub enum UnknownPathSecretPacketSentReason {
+        /// A proactive notification to a peer recovered from disk.
+        Proactive,
+        /// A reply to a packet whose credential was absent from the path secret map.
+        FailedLookup,
+    }
+    impl IntoEvent<api::UnknownPathSecretPacketSentReason> for UnknownPathSecretPacketSentReason {
+        #[inline]
+        fn into_event(self) -> api::UnknownPathSecretPacketSentReason {
+            use api::UnknownPathSecretPacketSentReason::*;
+            match self {
+                Self::Proactive => Proactive {},
+                Self::FailedLookup => FailedLookup {},
             }
         }
     }
@@ -8210,6 +8367,18 @@ mod traits {
             context: &Self::ConnectionContext,
             meta: &api::ConnectionMeta,
             event: &api::StreamReadSocketErrored,
+        ) {
+            let _ = context;
+            let _ = meta;
+            let _ = event;
+        }
+        ///Called when the `StreamReadTlsBuffered` event is triggered
+        #[inline]
+        fn on_stream_read_tls_buffered(
+            &self,
+            context: &Self::ConnectionContext,
+            meta: &api::ConnectionMeta,
+            event: &api::StreamReadTlsBuffered,
         ) {
             let _ = context;
             let _ = meta;
@@ -9229,6 +9398,16 @@ mod traits {
                 .on_stream_read_socket_errored(context, meta, event);
         }
         #[inline]
+        fn on_stream_read_tls_buffered(
+            &self,
+            context: &Self::ConnectionContext,
+            meta: &api::ConnectionMeta,
+            event: &api::StreamReadTlsBuffered,
+        ) {
+            self.as_ref()
+                .on_stream_read_tls_buffered(context, meta, event);
+        }
+        #[inline]
         fn on_stream_decrypt_packet(
             &self,
             context: &Self::ConnectionContext,
@@ -10160,6 +10339,16 @@ mod traits {
         ) {
             (self.0).on_stream_read_socket_errored(&context.0, meta, event);
             (self.1).on_stream_read_socket_errored(&context.1, meta, event);
+        }
+        #[inline]
+        fn on_stream_read_tls_buffered(
+            &self,
+            context: &Self::ConnectionContext,
+            meta: &api::ConnectionMeta,
+            event: &api::StreamReadTlsBuffered,
+        ) {
+            (self.0).on_stream_read_tls_buffered(&context.0, meta, event);
+            (self.1).on_stream_read_tls_buffered(&context.1, meta, event);
         }
         #[inline]
         fn on_stream_decrypt_packet(
@@ -11489,6 +11678,8 @@ mod traits {
         fn on_stream_read_socket_blocked(&self, event: builder::StreamReadSocketBlocked);
         ///Publishes a `StreamReadSocketErrored` event to the publisher's subscriber
         fn on_stream_read_socket_errored(&self, event: builder::StreamReadSocketErrored);
+        ///Publishes a `StreamReadTlsBuffered` event to the publisher's subscriber
+        fn on_stream_read_tls_buffered(&self, event: builder::StreamReadTlsBuffered);
         ///Publishes a `StreamDecryptPacket` event to the publisher's subscriber
         fn on_stream_decrypt_packet(&self, event: builder::StreamDecryptPacket);
         ///Publishes a `StreamPacketTransmitted` event to the publisher's subscriber
@@ -11729,6 +11920,15 @@ mod traits {
             let event = event.into_event();
             self.subscriber
                 .on_stream_read_socket_errored(self.context, &self.meta, &event);
+            self.subscriber
+                .on_connection_event(self.context, &self.meta, &event);
+            self.subscriber.on_event(&self.meta, &event);
+        }
+        #[inline]
+        fn on_stream_read_tls_buffered(&self, event: builder::StreamReadTlsBuffered) {
+            let event = event.into_event();
+            self.subscriber
+                .on_stream_read_tls_buffered(self.context, &self.meta, &event);
             self.subscriber
                 .on_connection_event(self.context, &self.meta, &event);
             self.subscriber.on_event(&self.meta, &event);
@@ -12928,6 +13128,7 @@ pub mod testing {
         pub stream_read_socket_flushed: AtomicU64,
         pub stream_read_socket_blocked: AtomicU64,
         pub stream_read_socket_errored: AtomicU64,
+        pub stream_read_tls_buffered: AtomicU64,
         pub stream_decrypt_packet: AtomicU64,
         pub stream_tcp_connect: AtomicU64,
         pub stream_tls_connect: AtomicU64,
@@ -13061,6 +13262,7 @@ pub mod testing {
                 stream_read_socket_flushed: AtomicU64::new(0),
                 stream_read_socket_blocked: AtomicU64::new(0),
                 stream_read_socket_errored: AtomicU64::new(0),
+                stream_read_tls_buffered: AtomicU64::new(0),
                 stream_decrypt_packet: AtomicU64::new(0),
                 stream_tcp_connect: AtomicU64::new(0),
                 stream_tls_connect: AtomicU64::new(0),
@@ -13691,6 +13893,21 @@ pub mod testing {
             event: &api::StreamReadSocketErrored,
         ) {
             self.stream_read_socket_errored
+                .fetch_add(1, Ordering::Relaxed);
+            if self.location.is_some() {
+                let meta = crate::event::snapshot::Fmt::to_snapshot(meta);
+                let event = crate::event::snapshot::Fmt::to_snapshot(event);
+                let out = format!("{meta:?} {event:?}");
+                self.output.lock().unwrap().push(out);
+            }
+        }
+        fn on_stream_read_tls_buffered(
+            &self,
+            _context: &Self::ConnectionContext,
+            meta: &api::ConnectionMeta,
+            event: &api::StreamReadTlsBuffered,
+        ) {
+            self.stream_read_tls_buffered
                 .fetch_add(1, Ordering::Relaxed);
             if self.location.is_some() {
                 let meta = crate::event::snapshot::Fmt::to_snapshot(meta);
@@ -14450,6 +14667,7 @@ pub mod testing {
         pub stream_read_socket_flushed: AtomicU64,
         pub stream_read_socket_blocked: AtomicU64,
         pub stream_read_socket_errored: AtomicU64,
+        pub stream_read_tls_buffered: AtomicU64,
         pub stream_decrypt_packet: AtomicU64,
         pub stream_tcp_connect: AtomicU64,
         pub stream_tls_connect: AtomicU64,
@@ -14573,6 +14791,7 @@ pub mod testing {
                 stream_read_socket_flushed: AtomicU64::new(0),
                 stream_read_socket_blocked: AtomicU64::new(0),
                 stream_read_socket_errored: AtomicU64::new(0),
+                stream_read_tls_buffered: AtomicU64::new(0),
                 stream_decrypt_packet: AtomicU64::new(0),
                 stream_tcp_connect: AtomicU64::new(0),
                 stream_tls_connect: AtomicU64::new(0),
@@ -15406,6 +15625,16 @@ pub mod testing {
         }
         fn on_stream_read_socket_errored(&self, event: builder::StreamReadSocketErrored) {
             self.stream_read_socket_errored
+                .fetch_add(1, Ordering::Relaxed);
+            let event = event.into_event();
+            if self.location.is_some() {
+                let event = crate::event::snapshot::Fmt::to_snapshot(&event);
+                let out = format!("{event:?}");
+                self.output.lock().unwrap().push(out);
+            }
+        }
+        fn on_stream_read_tls_buffered(&self, event: builder::StreamReadTlsBuffered) {
+            self.stream_read_tls_buffered
                 .fetch_add(1, Ordering::Relaxed);
             let event = event.into_event();
             if self.location.is_some() {

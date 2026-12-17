@@ -55,7 +55,9 @@
       "client",
       "server"
     ],
-    "haproxy": [],
+    "haproxy": [
+      "server"
+    ],
     "nginx": [
       "server"
     ],
@@ -116,7 +118,9 @@
       "client",
       "server"
     ],
-    "haproxy": [],
+    "haproxy": [
+      "server"
+    ],
     "nginx": [
       "server"
     ],
@@ -179,7 +183,9 @@
       "client",
       "server"
     ],
-    "haproxy": [],
+    "haproxy": [
+      "server"
+    ],
     "nginx": [
       "server"
     ],
@@ -244,7 +250,9 @@
       "client",
       "server"
     ],
-    "haproxy": [],
+    "haproxy": [
+      "server"
+    ],
     "nginx": [
       "server"
     ],
@@ -346,7 +354,9 @@
       "client",
       "server"
     ],
-    "haproxy": []
+    "haproxy": [
+      "server"
+    ]
   },
   "retry": {
     "aioquic": [
@@ -394,7 +404,9 @@
       "server"
     ],
     "xquic": [],
-    "haproxy": [],
+    "haproxy": [
+      "server"
+    ],
     "nginx": [
       "server"
     ],
@@ -457,7 +469,9 @@
       "client",
       "server"
     ],
-    "haproxy": [],
+    "haproxy": [
+      "server"
+    ],
     "nginx": [
       "server"
     ],
@@ -591,7 +605,9 @@
       "client",
       "server"
     ],
-    "haproxy": [],
+    "haproxy": [
+      "server"
+    ],
     "nginx": [
       "server"
     ],
@@ -683,7 +699,9 @@
       "client",
       "server"
     ],
-    "haproxy": [],
+    "haproxy": [
+      "server"
+    ],
     "nginx": [
       "server"
     ],
@@ -774,7 +792,9 @@
       "client",
       "server"
     ],
-    "haproxy": [],
+    "haproxy": [
+      "server"
+    ],
     "nginx": [
       "server"
     ],
@@ -951,7 +971,9 @@
     ],
     "s2n-quic-rustls": [],
     "xquic": [],
-    "haproxy": [],
+    "haproxy": [
+      "server"
+    ],
     "nginx": [
       "server"
     ],
@@ -1006,7 +1028,9 @@
     ],
     "xquic": [],
     "chrome": [],
-    "haproxy": [],
+    "haproxy": [
+      "server"
+    ],
     "nginx": [
       "server"
     ],

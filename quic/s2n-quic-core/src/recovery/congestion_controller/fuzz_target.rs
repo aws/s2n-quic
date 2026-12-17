@@ -51,7 +51,7 @@ enum Operation {
         ce_count: u64,
     },
     MtuUpdated {
-        #[generator(1200..=9000)]
+        #[generator(MINIMUM_MAX_DATAGRAM_SIZE..=u16::MAX)]
         mtu: u16,
     },
     PacketDiscarded,

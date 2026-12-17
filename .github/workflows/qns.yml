@@ -106,6 +106,12 @@ jobs:
         with:
           key: ${{ matrix.mode }}-${{ env.RUSTFLAGS }}
 
+      - name: Pin s2n-tls
+        run: |
+          cargo update -p s2n-tls-tokio --precise 0.3.49
+          cargo update -p s2n-tls --precise 0.3.49
+          cargo update -p s2n-tls-sys --precise 0.3.49
+
       - name: Run cargo build
         run: cargo build --bin s2n-quic-qns ${{ matrix.mode == 'release' && '--release' || '' }}
 

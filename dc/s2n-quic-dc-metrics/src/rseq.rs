@@ -1,9 +1,18 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+// Fallback targets compile the common rseq bookkeeping without using the assembly.
+#![cfg_attr(
+    not(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )),
+    allow(dead_code)
+)]
+
 use std::{
     cell::Cell,
-    ffi::CStr,
     fs,
     mem::MaybeUninit,
     ptr::NonNull,
@@ -118,43 +127,27 @@ pub(crate) trait Absorb: Sized + Default {
 static PRINTED_MEMBARRIER_WARNING: AtomicBool = AtomicBool::new(false);
 
 impl<T: Absorb> Channels<T> {
-    #[cfg_attr(
-        not(all(target_os = "linux", target_pointer_width = "64")),
-        allow(unused_assignments)
-    )]
     pub(crate) fn new() -> Self {
-        let mut must_use_fallback = false;
-
+        let must_use_fallback = !supports_rseq();
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-        {
+        let must_use_fallback = must_use_fallback || {
             let ret = unsafe {
                 libc::syscall(
                     libc::SYS_membarrier,
-                    libc::MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED,
+                    libc::MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_RSEQ,
+                    0,
                     0,
                 )
             };
-            if ret != 0 {
-                if !PRINTED_MEMBARRIER_WARNING.swap(true, Ordering::Relaxed) {
-                    eprintln!(
-                        "failed to register membarrier: {:?}, {:?}",
-                        ret,
-                        std::io::Error::last_os_error()
-                    );
-                }
-                must_use_fallback = true;
+            if ret != 0 && !PRINTED_MEMBARRIER_WARNING.swap(true, Ordering::Relaxed) {
+                eprintln!(
+                    "failed to register membarrier: {:?}, {:?}",
+                    ret,
+                    std::io::Error::last_os_error()
+                );
             }
-
-            #[cfg(target_arch = "aarch64")]
-            if !std::arch::is_aarch64_feature_detected!("lse") {
-                must_use_fallback = true;
-            }
-        }
-
-        #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
-        {
-            must_use_fallback = true;
-        }
+            ret != 0
+        };
 
         Channels {
             must_use_fallback,
@@ -214,7 +207,8 @@ impl<T: Absorb> Channels<T> {
         let ret = unsafe {
             libc::syscall(
                 libc::SYS_membarrier,
-                libc::MEMBARRIER_CMD_PRIVATE_EXPEDITED,
+                libc::MEMBARRIER_CMD_PRIVATE_EXPEDITED_RSEQ,
+                0, // we are targeting all CPUs, so set flags and CPU to 0
                 0,
             )
         };
@@ -256,23 +250,27 @@ impl<T: Absorb> Channels<T> {
         self.aggregate.lock().expect("propagate panic")
     }
 
-    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
     pub(crate) fn send_event(&self, event: u64) {
-        self.fallback_push(event)
-    }
-
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-    pub(crate) fn send_event(&self, event: u64) {
-        if self.must_use_fallback {
-            return self.fallback_push(event);
+        #[cfg(all(
+            target_os = "linux",
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        if !self.must_use_fallback {
+            if let Some(rseq_ptr) = rseq() {
+                return self.send_event_inner(event, rseq_ptr);
+            }
         }
 
-        let rseq_ptr = rseq();
-        self.send_event_inner(event, rseq_ptr);
+        self.fallback_push(event);
     }
 
     // Separate function for unit testing.
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    #[cfg(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     fn send_event_inner(&self, event: u64, rseq_ptr: NonNull<Rseq>) {
         unsafe {
             #[cfg(target_arch = "x86_64")]
@@ -485,7 +483,11 @@ impl<T: Absorb> Channels<T> {
     }
 
     #[cold]
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    #[cfg(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     #[cfg_attr(target_arch = "aarch64", target_feature(enable = "lse"))]
     fn send_event_slow(&self, rseq_ptr: NonNull<Rseq>, serialized_event: u64) {
         let mut new_page = self.empty_pages.pop().unwrap_or_else(Page::new);
@@ -642,32 +644,49 @@ impl<T: Absorb> Channels<T> {
 thread_local! {
     static RSEQ: Cell<Option<NonNull<Rseq>>> = const { Cell::new(None) };
 
+    // Only initialization and teardown access this flag, so the hot path
+    // reads just the one-word pointer cache.
+    static RSEQ_UNAVAILABLE: Cell<bool> = const { Cell::new(false) };
+
     static RSEQ_ALLOC: Cell<Option<RseqStorage>> = const { Cell::new(None) };
 }
 
 struct RseqStorage {
-    slot: Box<Rseq>,
+    // Owns the allocation returned by Box::into_raw.
+    slot: NonNull<Rseq>,
     registered: bool,
+}
+
+impl RseqStorage {
+    fn new() -> Self {
+        Self {
+            slot: NonNull::new(Box::into_raw(Box::new(Rseq {
+                cpu_id_start: 0,
+                cpu_id: u32::MAX,
+                rseq_cs: 0,
+                flags: 0,
+            })))
+            .unwrap(),
+            registered: false,
+        }
+    }
 }
 
 impl Drop for RseqStorage {
     fn drop(&mut self) {
-        let Some(taken_address) = RSEQ.take() else {
-            return;
-        };
+        RSEQ.set(None);
+        RSEQ_UNAVAILABLE.set(true);
 
-        if !self.registered {
-            return;
+        if self.registered {
+            if let Err(e) = sys_rseq(self.slot.as_ptr(), 1 /* RSEQ_FLAGS_UNREGISTER */) {
+                // The kernel may still write to this allocation until the thread exits.
+                eprintln!("failed to deregister rseq on thread death, leaking allocation: {e:?}");
+                return;
+            }
         }
 
-        // Unregister rseq before we free the memory. This avoids the kernel writing to it while
-        // the thread is dying and clobbering something else that happens to get allocated there.
-        if let Err(e) = sys_rseq(
-            taken_address.as_ptr(),
-            1i32, /* RSEQ_FLAGS_UNREGISTER */
-        ) {
-            eprintln!("failed to deregister rseq on thread death: {e:?}");
-        }
+        // SAFETY: We own the allocation, and the kernel no longer holds a pointer to it.
+        drop(unsafe { Box::from_raw(self.slot.as_ptr()) });
     }
 }
 
@@ -680,13 +699,27 @@ pub(crate) struct Rseq {
     flags: u32,
 }
 
-// Note that NonNull is !Send + !Sync, so the compiler protects us against accessing this
-// cross-thread.
-pub(crate) fn rseq() -> NonNull<Rseq> {
-    if let Some(ptr) = RSEQ.get() {
-        return ptr;
+#[allow(clippy::needless_bool)]
+fn supports_rseq() -> bool {
+    if !cfg!(all(target_os = "linux", target_pointer_width = "64")) {
+        return false;
     }
 
+    #[cfg(target_arch = "aarch64")]
+    {
+        std::arch::is_aarch64_feature_detected!("lse")
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        cfg!(target_arch = "x86_64")
+    }
+}
+
+// NonNull is !Send + !Sync, so the pointer stays on its registering thread.
+fn rseq() -> Option<NonNull<Rseq>> {
+    if let Some(ptr) = RSEQ.get() {
+        return Some(ptr);
+    }
     rseq_init()
 }
 
@@ -696,17 +729,23 @@ pub(crate) fn rseq() -> NonNull<Rseq> {
 // For AL2 for simplicity we use the same RSEQ constant.
 //
 // This is part of the glibc ABI, we can't influence this value in any way.
-#[cfg(target_arch = "x86_64")]
-const RSEQ_SIG: u32 = 0x53053053;
-
-#[cfg(target_arch = "aarch64")]
-const RSEQ_SIG: u32 = 0xd428bc00;
-
-#[cfg(test)]
-static RSEQ_FAILED: AtomicBool = AtomicBool::new(false);
+const RSEQ_SIG: u32 = if cfg!(target_arch = "x86_64") {
+    0x53053053
+} else if cfg!(target_arch = "aarch64") {
+    // AArch64 instructions are little-endian. Both .long and the syscall signature use
+    // native byte order.
+    0xd428bc00u32.to_le()
+} else {
+    // Fallback-only targets use this placeholder. sys_rseq never passes it to the kernel.
+    0
+};
 
 #[cold]
-fn rseq_init() -> NonNull<Rseq> {
+fn rseq_init() -> Option<NonNull<Rseq>> {
+    if RSEQ_UNAVAILABLE.get() || !supports_rseq() {
+        return None;
+    }
+
     // If we successfully fetch rseq from libc, we **don't** touch the RSEQ_ALLOC thread local at
     // all, which means there's nothing to deregister or drop.
     //
@@ -716,55 +755,32 @@ fn rseq_init() -> NonNull<Rseq> {
     // whether the thread local it allocates is still around. So just assume that's not an issue.
     // A working theory is that glibc doesn't reuse the thread local memory while the thread is
     // still alive.
-    if let Ok(libc_rseq) = from_libc() {
-        let ptr = NonNull::new(libc_rseq).unwrap();
+    if let Ok(ptr) = from_libc() {
         RSEQ.set(Some(ptr));
-        return ptr;
+        return Some(ptr);
     }
 
-    // Register the main thread with rseq.
-    let mut rseq_ptr = RseqStorage {
-        slot: Box::new(Rseq {
-            cpu_id_start: 0,
-            cpu_id: 0,
-            rseq_cs: 0,
-            flags: 0,
-        }),
-        registered: false,
-    };
-
-    RSEQ.set(Some(NonNull::new(&raw mut *rseq_ptr.slot).unwrap()));
-    RSEQ_ALLOC.set(Some(rseq_ptr));
-    let rseq_ptr = RSEQ.get().unwrap();
-
-    match sys_rseq(rseq_ptr.as_ptr(), 0) {
-        Ok(()) => {
-            RSEQ_ALLOC.with(|c| {
-                let mut v = c.take().expect("just set above");
-                v.registered = true;
-                c.set(Some(v));
-            });
-        }
-        Err(e) => {
-            eprintln!("rseq failed to register: {e:?}");
-            // Mark the structure as unregistered.
-            //
-            // In theory the kernel has done this but this helps make that a stronger
-            // guarantee. This is necessary so that our assembly will bail out to the fallback
-            // path rather than e.g. all threads thinking they are on CPU 0.
-            #[cfg(test)]
-            RSEQ_FAILED.store(true, Ordering::Relaxed);
-            unsafe {
-                (*rseq_ptr.as_ptr()).cpu_id_start = u32::MAX;
+    RSEQ_ALLOC
+        .try_with(|storage| {
+            let mut owned = RseqStorage::new();
+            let ptr = owned.slot;
+            if let Err(e) = sys_rseq(ptr.as_ptr(), 0) {
+                drop(owned);
+                eprintln!("rseq failed to register: {e:?}");
+                return None;
             }
-        }
-    };
 
-    rseq_ptr
+            owned.registered = true;
+            storage.set(Some(owned));
+            RSEQ.set(Some(ptr));
+            Some(ptr)
+        })
+        .ok()
+        .flatten()
 }
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-fn dlsym(symbol: &CStr) -> std::io::Result<*mut std::ffi::c_void> {
+fn dlsym(symbol: &std::ffi::CStr) -> std::io::Result<*mut std::ffi::c_void> {
     unsafe {
         // clear previous errors
         let _ = libc::dlerror();
@@ -783,7 +799,7 @@ fn dlsym(symbol: &CStr) -> std::io::Result<*mut std::ffi::c_void> {
 }
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-fn thread_plus_offset(offset: libc::ptrdiff_t) -> *mut std::ffi::c_void {
+fn thread_plus_offset(offset: libc::ptrdiff_t) -> Option<NonNull<std::ffi::c_void>> {
     let output: *mut std::ffi::c_void;
     // As far as I can tell, both of these should work in the most general case.
     //
@@ -797,27 +813,46 @@ fn thread_plus_offset(offset: libc::ptrdiff_t) -> *mut std::ffi::c_void {
         #[cfg(target_arch = "x86_64")]
         std::arch::asm!("mov {output}, fs:0", output = out(reg) output);
     }
-    output.wrapping_offset(offset)
+
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        return None;
+    }
+
+    NonNull::new(output.wrapping_offset(offset))
 }
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-fn from_libc() -> std::io::Result<*mut Rseq> {
-    let _size = dlsym(c"__rseq_size")?.cast::<u32>();
+fn from_libc() -> std::io::Result<NonNull<Rseq>> {
+    let size = dlsym(c"__rseq_size")?.cast::<libc::c_uint>();
+    // Glibc reports zero if it did not register rseq. Its reported size can exclude
+    // the trailing padding from Rseq's alignment.
+    let min_size = std::mem::offset_of!(Rseq, flags) + std::mem::size_of::<u32>();
+    if (unsafe { size.read() } as usize) < min_size {
+        return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+    }
+
     let offset = dlsym(c"__rseq_offset")?.cast::<libc::ptrdiff_t>(); // ptrdiff_t
     let _flags = dlsym(c"__rseq_flags")?.cast::<u32>();
 
-    Ok(thread_plus_offset(unsafe { offset.read() }).cast())
+    thread_plus_offset(unsafe { offset.read() })
+        .map(NonNull::cast)
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
 
 #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
-fn from_libc() -> std::io::Result<*mut Rseq> {
-    return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+fn from_libc() -> std::io::Result<NonNull<Rseq>> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 #[allow(clippy::needless_return)]
 fn sys_rseq(rseq_abi: *mut Rseq, flags: i32) -> std::io::Result<()> {
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     {
+        if RSEQ_SIG == 0 {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
+
         let ret = unsafe {
             libc::syscall(
                 libc::SYS_rseq,
@@ -836,7 +871,8 @@ fn sys_rseq(rseq_abi: *mut Rseq, flags: i32) -> std::io::Result<()> {
 
     #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
     {
-        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+        let _ = (rseq_abi, flags);
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 }
 
@@ -873,20 +909,17 @@ mod tests {
             channels.send_event(idx);
         }
 
-        // We don't expect this to pass if we're not using rseq. We check this after sending the
-        // events since that happens later.
-        if channels.must_use_fallback || RSEQ_FAILED.load(Ordering::Relaxed) {
-            return;
+        // Check the per-CPU pages only when recording could use rseq.
+        if !channels.must_use_fallback && rseq().is_some() {
+            let local_filled = channels
+                .per_cpu
+                .iter_mut()
+                .filter_map(|cpu| NonNull::new(*cpu.get_mut()))
+                .map(|cpu| unsafe { &mut *cpu.as_ptr() })
+                .map(|cpu| *cpu.length.get_mut())
+                .sum::<u64>();
+            assert_eq!(local_filled, 30);
         }
-
-        let local_filled = channels
-            .per_cpu
-            .iter_mut()
-            .filter_map(|cpu| std::ptr::NonNull::new(*cpu.get_mut()))
-            .map(|cpu| unsafe { &mut *cpu.as_ptr() })
-            .map(|cpu| *cpu.length.get_mut())
-            .sum::<u64>();
-        assert_eq!(local_filled, 30);
 
         channels.steal_pages();
 
@@ -914,6 +947,29 @@ mod tests {
     }
 
     #[test]
+    fn test_steal_pages_while_sending() {
+        let channels = Channels::<TestAbsorber>::new();
+        let index = channels.allocate();
+        let total_events = 16 * SLOTS;
+
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                for _ in 0..total_events {
+                    channels.send_event(0);
+                }
+            });
+
+            while !writer.is_finished() {
+                channels.steal_pages();
+            }
+            writer.join().unwrap();
+        });
+
+        channels.steal_pages();
+        assert_eq!(channels.get_mut(index, |v| v.value), total_events as u64);
+    }
+
+    #[test]
     fn test_thread_ctor_dtor() {
         // Confirms we are able to register + unregister for new threads
         std::thread::spawn(move || {
@@ -923,9 +979,54 @@ mod tests {
         .unwrap();
     }
 
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    #[test]
+    fn records_during_thread_teardown() {
+        use std::sync::Arc;
+
+        struct RecordOnDrop(Arc<Channels<TestAbsorber>>);
+
+        impl Drop for RecordOnDrop {
+            fn drop(&mut self) {
+                // This destructor runs after RseqStorage has been dropped.
+                assert!(RSEQ_ALLOC.try_with(|_| ()).is_err());
+                assert!(rseq().is_none());
+                self.0.send_event(0);
+            }
+        }
+
+        thread_local! {
+            static RECORD_ON_DROP: Cell<Option<RecordOnDrop>> = const { Cell::new(None) };
+        }
+
+        let channels = Arc::new(Channels::<TestAbsorber>::new());
+        let index = channels.allocate();
+        let writer = Arc::clone(&channels);
+        std::thread::spawn(move || {
+            RECORD_ON_DROP.set(Some(RecordOnDrop(writer)));
+
+            // Install owned storage regardless of whether libc has registered rseq.
+            let owned = RseqStorage::new();
+            RSEQ.set(Some(owned.slot));
+            RSEQ_ALLOC.set(Some(owned));
+        })
+        .join()
+        .unwrap();
+
+        channels.steal_pages();
+        assert_eq!(channels.get_mut(index, |value| value.value), 1);
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     #[test]
     fn check_send_branches() {
+        if !supports_rseq() {
+            return;
+        }
+
         let mut rseq = Rseq {
             // cpu index changed should force us to branch out to fallback.
             cpu_id_start: 0u32,
@@ -985,13 +1086,16 @@ mod tests {
         drop(channels);
     }
 
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    #[cfg(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     #[test]
     // `lse` enablement on aarch64
     #[allow(unused_unsafe)]
     fn check_send_slow_branches() {
-        #[cfg(target_arch = "aarch64")]
-        if !std::arch::is_aarch64_feature_detected!("lse") {
+        if !supports_rseq() {
             return;
         }
 
@@ -1085,7 +1189,11 @@ mod tests {
         drop(channels);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     #[repr(C)]
     struct RseqCsDescriptor {
         version: u32,
@@ -1098,9 +1206,17 @@ mod tests {
     // Verifies that the assembly computes the rseq_cs descriptor *address* rather
     // than accidentally dereferencing it (which would yield 0 since the first 8 bytes
     // of the descriptor are zero-initialized version/flags fields).
-    #[cfg(target_os = "linux")]
+    #[cfg(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     #[test]
     fn check_rseq_cs_descriptor_address() {
+        if !supports_rseq() {
+            return;
+        }
+
         let channels = Channels::<TestAbsorber>::new();
         channels.allocate();
 
@@ -1153,12 +1269,20 @@ mod tests {
         );
     }
 
-    // Verifies that the u32::MAX sentinel (used when rseq registration fails) is
+    // Verifies that an invalid CPU index of u32::MAX is
     // caught by the bounds check *before* any loop body executes. The comparison
     // must be unsigned so that 0xFFFFFFFF is greater than per_cpu_len.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     #[test]
     fn check_u32_max_sentinel_immediate_fallback() {
+        if !supports_rseq() {
+            return;
+        }
+
         let channels = Channels::<TestAbsorber>::new();
         channels.allocate();
 

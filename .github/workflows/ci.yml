@@ -147,6 +147,13 @@ jobs:
 
       - uses: camshaft/rust-cache@v1
 
+      - name: Pin rustls
+        run: |
+          cargo update -p rustls --precise 0.23.47
+          cargo update -p s2n-tls-tokio --precise 0.3.49
+          cargo update -p s2n-tls --precise 0.3.49
+          cargo update -p s2n-tls-sys --precise 0.3.49
+
       - name: Determine if a PR should be opened
         id: should_fix
         run: |
@@ -168,6 +175,9 @@ jobs:
           for workspace in $WORKSPACES; do
             echo "Running clippy on $workspace"
             cd "$workspace"
+            if cargo tree -i rustls --depth 0 >/dev/null 2>&1; then
+              cargo update -p rustls --precise 0.23.47
+            fi
             cargo clippy --all-features --all-targets --workspace $CLIPPY_FIX_FLAG -- -D warnings
             cd $GITHUB_WORKSPACE
           done
@@ -322,7 +332,7 @@ jobs:
       - name: Install rust toolchain
         id: toolchain
         run: |
-          rustup toolchain install ${{ matrix.rust }}
+          rustup toolchain install ${{ matrix.rust }} ${{ matrix.os == 'windows-latest' && '--component rustfmt' || '' }}
           rustup override set ${{ matrix.rust }}
           # if not 'native', this install the toolchain for target, otherwise it's a noop
           rustup toolchain install ${{ matrix.rust }} ${{ matrix.target != 'native' && format('--target {0}', matrix.target) || '' }}
@@ -343,6 +353,14 @@ jobs:
       - name: Set environment variables
         if: ${{ matrix.env != 'default' }}
         run: echo ${{ matrix.env }} >> $GITHUB_ENV
+
+      # Temporary: rustls 0.23.48 always prefers X25519MLKEM768, which breaks the rustls tests. Remove once they are updated.
+      - name: Pin rustls
+        run: |
+          cargo update -p rustls --precise 0.23.47
+          cargo update -p s2n-tls-tokio --precise 0.3.49
+          cargo update -p s2n-tls --precise 0.3.49
+          cargo update -p s2n-tls-sys --precise 0.3.49
 
       # Build the tests before running to improve cross compilation speed
       - name: Run cargo/cross build
@@ -429,6 +447,14 @@ jobs:
         run: |
           find . -name 'corpus.tar.gz' -exec dirname {} ';' | xargs -L 1 bash -c 'cd "$0" && rm -rf corpus && tar xf corpus.tar.gz'
 
+      - name: Pin rustls
+        shell: msys2 {0}
+        run: |
+          cargo update -p rustls --precise 0.23.47
+          cargo update -p s2n-tls-tokio --precise 0.3.49
+          cargo update -p s2n-tls --precise 0.3.49
+          cargo update -p s2n-tls-sys --precise 0.3.49
+
       # Tests the workspace `default-members`, which excludes the `dc/` crates. Crates and tests
       # that can't build on the MinGW toolchains are gated in their own manifests.
       - name: Run cargo test
@@ -462,6 +488,13 @@ jobs:
         run: |
           sudo ln -s $(find /usr/bin/ -maxdepth 1 -name "llvm-symbolizer-*" | sort -V | tail -n 1) /usr/bin/llvm-symbolizer
 
+      - name: Pin rustls
+        run: |
+          cargo update -p rustls --precise 0.23.47
+          cargo update -p s2n-tls-tokio --precise 0.3.49
+          cargo update -p s2n-tls --precise 0.3.49
+          cargo update -p s2n-tls-sys --precise 0.3.49
+
       - name: Run Unit Tests under ASAN
         env:
           RUSTDOCFLAGS: -Zsanitizer=address
@@ -489,6 +522,14 @@ jobs:
           rustup override set stable
 
       - uses: camshaft/rust-cache@v1
+
+      # Temporary: rustls 0.23.48 always prefers X25519MLKEM768, which breaks the rustls tests. Remove once they are updated.
+      - name: Pin rustls
+        run: |
+          cargo update -p rustls --precise 0.23.47
+          cargo update -p s2n-tls-tokio --precise 0.3.49
+          cargo update -p s2n-tls --precise 0.3.49
+          cargo update -p s2n-tls-sys --precise 0.3.49
 
       - name: Run test (rustls)
         run: |
@@ -583,6 +624,14 @@ jobs:
 
       - name: Install cargo-llvm-cov
         run: curl -LsSf https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz | tar xzf - -C ~/.cargo/bin
+
+      # Temporary: rustls 0.23.48 always prefers X25519MLKEM768, which breaks the rustls tests. Remove once they are updated.
+      - name: Pin rustls
+        run: |
+          cargo update -p rustls --precise 0.23.47
+          cargo update -p s2n-tls-tokio --precise 0.3.49
+          cargo update -p s2n-tls --precise 0.3.49
+          cargo update -p s2n-tls-sys --precise 0.3.49
 
       - name: Run cargo llvm-cov
         run: cargo llvm-cov --html --no-fail-fast --workspace --exclude s2n-quic-qns --all-features
@@ -867,6 +916,13 @@ jobs:
           crate: cargo-insta
 
       - uses: camshaft/rust-cache@v1
+
+      - name: Pin rustls
+        run: |
+          cargo update -p rustls --precise 0.23.47
+          cargo update -p s2n-tls-tokio --precise 0.3.49
+          cargo update -p s2n-tls --precise 0.3.49
+          cargo update -p s2n-tls-sys --precise 0.3.49
 
       - name: Run cargo insta test
         run: |

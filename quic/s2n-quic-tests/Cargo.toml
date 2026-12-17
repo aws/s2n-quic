@@ -31,3 +31,8 @@ quiche = "0.30"
 
 [target.'cfg(any(unix, all(target_os = "windows", target_env = "gnu")))'.dependencies]
 s2n-quic = { path = "../s2n-quic", features = ["provider-tls-s2n", "unstable_client_hello"] }
+
+# The `fips` tests use a quinn client to start 1-RTT key updates, and they are unix-only.
+[target.'cfg(unix)'.dependencies]
+quinn-proto = { version = "0.11", default-features = false, features = ["rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

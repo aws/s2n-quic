@@ -40,6 +40,7 @@ mod id {
         ACCEPTOR_TCP_TLS_STARTED__SOJOURN_TIME,
         ACCEPTOR_TCP_TLS_STREAM_ENQUEUED,
         ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__SOJOURN_TIME,
+        ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__MAX_FRAGMENT_LENGTH,
         ACCEPTOR_TCP_TLS_STREAM_REJECTED,
         ACCEPTOR_TCP_TLS_STREAM_REJECTED__SOJOURN_TIME,
         ACCEPTOR_TCP_SYNTHETIC_TLS_STREAM_REJECTED,
@@ -170,6 +171,9 @@ mod id {
         STREAM_READ_SOCKET_BLOCKED__CAPACITY,
         STREAM_READ_SOCKET_ERRORED,
         STREAM_READ_SOCKET_ERRORED__CAPACITY,
+        STREAM_READ_TLS_BUFFERED,
+        STREAM_READ_TLS_BUFFERED__PLAINTEXT,
+        STREAM_READ_TLS_BUFFERED__CIPHERTEXT,
         STREAM_DECRYPT_PACKET,
         STREAM_DECRYPT_PACKET__DECRYPTED_IN_PLACE,
         STREAM_DECRYPT_PACKET__FORCED_COPY,
@@ -181,6 +185,7 @@ mod id {
         STREAM_TLS_CONNECT__ERROR,
         STREAM_TLS_CONNECT__TCP_LATENCY,
         STREAM_TLS_CONNECT__TLS_LATENCY,
+        STREAM_TLS_CONNECT__MAX_FRAGMENT_LENGTH,
         STREAM_TLS_CONNECT_ERROR,
         STREAM_CONNECT,
         STREAM_CONNECT__ERROR,
@@ -279,6 +284,7 @@ mod id {
         PATH_SECRET_MAP_ADDRESS_ENTRY_EVICTED__REASON,
         UNKNOWN_PATH_SECRET_PACKET_SENT,
         UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL,
+        UNKNOWN_PATH_SECRET_PACKET_SENT__REASON,
         UNKNOWN_PATH_SECRET_PACKET_RECEIVED,
         UNKNOWN_PATH_SECRET_PACKET_RECEIVED__PEER_ADDRESS__PROTOCOL,
         UNKNOWN_PATH_SECRET_PACKET_ACCEPTED,
@@ -348,6 +354,8 @@ mod id {
         PATH_SECRET_MAP_CLEANER_CYCLED__HANDSHAKE_REQUESTS,
         PATH_SECRET_MAP_CLEANER_CYCLED__HANDSHAKE_REQUESTS__SKIPPED,
         PATH_SECRET_MAP_CLEANER_CYCLED__HANDSHAKE_LOCK_DURATION,
+        PATH_SECRET_MAP_CLEANER_CYCLED__ENTRIES__INSERTED,
+        PATH_SECRET_MAP_CLEANER_CYCLED__ENTRIES__JOURNALED,
         PATH_SECRET_MAP_CLEANER_CYCLED__TOTAL_DURATION,
         PATH_SECRET_MAP_SERIALIZED,
         PATH_SECRET_MAP_SERIALIZED__ENTRIES,
@@ -414,6 +422,8 @@ mod id {
         InfoId::ACCEPTOR_TCP_TLS_STREAM_ENQUEUED as usize;
     pub const ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__SOJOURN_TIME: usize =
         InfoId::ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__SOJOURN_TIME as usize;
+    pub const ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__MAX_FRAGMENT_LENGTH: usize =
+        InfoId::ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__MAX_FRAGMENT_LENGTH as usize;
     pub const ACCEPTOR_TCP_TLS_STREAM_REJECTED: usize =
         InfoId::ACCEPTOR_TCP_TLS_STREAM_REJECTED as usize;
     pub const ACCEPTOR_TCP_TLS_STREAM_REJECTED__SOJOURN_TIME: usize =
@@ -626,6 +636,11 @@ mod id {
     pub const STREAM_READ_SOCKET_ERRORED: usize = InfoId::STREAM_READ_SOCKET_ERRORED as usize;
     pub const STREAM_READ_SOCKET_ERRORED__CAPACITY: usize =
         InfoId::STREAM_READ_SOCKET_ERRORED__CAPACITY as usize;
+    pub const STREAM_READ_TLS_BUFFERED: usize = InfoId::STREAM_READ_TLS_BUFFERED as usize;
+    pub const STREAM_READ_TLS_BUFFERED__PLAINTEXT: usize =
+        InfoId::STREAM_READ_TLS_BUFFERED__PLAINTEXT as usize;
+    pub const STREAM_READ_TLS_BUFFERED__CIPHERTEXT: usize =
+        InfoId::STREAM_READ_TLS_BUFFERED__CIPHERTEXT as usize;
     pub const STREAM_DECRYPT_PACKET: usize = InfoId::STREAM_DECRYPT_PACKET as usize;
     pub const STREAM_DECRYPT_PACKET__DECRYPTED_IN_PLACE: usize =
         InfoId::STREAM_DECRYPT_PACKET__DECRYPTED_IN_PLACE as usize;
@@ -643,6 +658,8 @@ mod id {
         InfoId::STREAM_TLS_CONNECT__TCP_LATENCY as usize;
     pub const STREAM_TLS_CONNECT__TLS_LATENCY: usize =
         InfoId::STREAM_TLS_CONNECT__TLS_LATENCY as usize;
+    pub const STREAM_TLS_CONNECT__MAX_FRAGMENT_LENGTH: usize =
+        InfoId::STREAM_TLS_CONNECT__MAX_FRAGMENT_LENGTH as usize;
     pub const STREAM_TLS_CONNECT_ERROR: usize = InfoId::STREAM_TLS_CONNECT_ERROR as usize;
     pub const STREAM_CONNECT: usize = InfoId::STREAM_CONNECT as usize;
     pub const STREAM_CONNECT__ERROR: usize = InfoId::STREAM_CONNECT__ERROR as usize;
@@ -809,6 +826,8 @@ mod id {
         InfoId::UNKNOWN_PATH_SECRET_PACKET_SENT as usize;
     pub const UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL: usize =
         InfoId::UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL as usize;
+    pub const UNKNOWN_PATH_SECRET_PACKET_SENT__REASON: usize =
+        InfoId::UNKNOWN_PATH_SECRET_PACKET_SENT__REASON as usize;
     pub const UNKNOWN_PATH_SECRET_PACKET_RECEIVED: usize =
         InfoId::UNKNOWN_PATH_SECRET_PACKET_RECEIVED as usize;
     pub const UNKNOWN_PATH_SECRET_PACKET_RECEIVED__PEER_ADDRESS__PROTOCOL: usize =
@@ -937,6 +956,10 @@ mod id {
         InfoId::PATH_SECRET_MAP_CLEANER_CYCLED__HANDSHAKE_REQUESTS__SKIPPED as usize;
     pub const PATH_SECRET_MAP_CLEANER_CYCLED__HANDSHAKE_LOCK_DURATION: usize =
         InfoId::PATH_SECRET_MAP_CLEANER_CYCLED__HANDSHAKE_LOCK_DURATION as usize;
+    pub const PATH_SECRET_MAP_CLEANER_CYCLED__ENTRIES__INSERTED: usize =
+        InfoId::PATH_SECRET_MAP_CLEANER_CYCLED__ENTRIES__INSERTED as usize;
+    pub const PATH_SECRET_MAP_CLEANER_CYCLED__ENTRIES__JOURNALED: usize =
+        InfoId::PATH_SECRET_MAP_CLEANER_CYCLED__ENTRIES__JOURNALED as usize;
     pub const PATH_SECRET_MAP_CLEANER_CYCLED__TOTAL_DURATION: usize =
         InfoId::PATH_SECRET_MAP_CLEANER_CYCLED__TOTAL_DURATION as usize;
     pub const PATH_SECRET_MAP_SERIALIZED: usize = InfoId::PATH_SECRET_MAP_SERIALIZED as usize;
@@ -1048,6 +1071,7 @@ mod counter {
                 }
                 id::STREAM_READ_SOCKET_BLOCKED => Self(stream_read_socket_blocked),
                 id::STREAM_READ_SOCKET_ERRORED => Self(stream_read_socket_errored),
+                id::STREAM_READ_TLS_BUFFERED => Self(stream_read_tls_buffered),
                 id::STREAM_DECRYPT_PACKET => Self(stream_decrypt_packet),
                 id::STREAM_TCP_CONNECT => Self(stream_tcp_connect),
                 id::STREAM_TLS_CONNECT => Self(stream_tls_connect),
@@ -1137,6 +1161,12 @@ mod counter {
                     Self(path_secret_map_id_cache_accessed_hit)
                 }
                 id::PATH_SECRET_MAP_CLEANER_CYCLED => Self(path_secret_map_cleaner_cycled),
+                id::PATH_SECRET_MAP_CLEANER_CYCLED__ENTRIES__INSERTED => {
+                    Self(path_secret_map_cleaner_cycled__entries__inserted)
+                }
+                id::PATH_SECRET_MAP_CLEANER_CYCLED__ENTRIES__JOURNALED => {
+                    Self(path_secret_map_cleaner_cycled__entries__journaled)
+                }
                 id::PATH_SECRET_MAP_SERIALIZED => Self(path_secret_map_serialized),
                 id::PATH_SECRET_MAP_ID_WRITE_LOCK => Self(path_secret_map_id_write_lock),
                 id::PATH_SECRET_MAP_ADDRESS_WRITE_LOCK => Self(path_secret_map_address_write_lock),
@@ -1305,6 +1335,9 @@ mod counter {
             #[link_name =
         s2n_quic_dc__event__counter__stream_read_socket_errored]
             fn stream_read_socket_errored(value: u64);
+            #[link_name =
+        s2n_quic_dc__event__counter__stream_read_tls_buffered]
+            fn stream_read_tls_buffered(value: u64);
             #[link_name =
         s2n_quic_dc__event__counter__stream_decrypt_packet]
             fn stream_decrypt_packet(value: u64);
@@ -1476,6 +1509,12 @@ mod counter {
             #[link_name =
         s2n_quic_dc__event__counter__path_secret_map_cleaner_cycled]
             fn path_secret_map_cleaner_cycled(value: u64);
+            #[link_name =
+        s2n_quic_dc__event__counter__path_secret_map_cleaner_cycled__entries__inserted]
+            fn path_secret_map_cleaner_cycled__entries__inserted(value: u64);
+            #[link_name =
+        s2n_quic_dc__event__counter__path_secret_map_cleaner_cycled__entries__journaled]
+            fn path_secret_map_cleaner_cycled__entries__journaled(value: u64);
             #[link_name =
         s2n_quic_dc__event__counter__path_secret_map_serialized]
             fn path_secret_map_serialized(value: u64);
@@ -1729,6 +1768,9 @@ mod counter {
                     id::UNKNOWN_PATH_SECRET_PACKET_SENT__PEER_ADDRESS__PROTOCOL => {
                         Self(unknown_path_secret_packet_sent__peer_address__protocol)
                     }
+                    id::UNKNOWN_PATH_SECRET_PACKET_SENT__REASON => {
+                        Self(unknown_path_secret_packet_sent__reason)
+                    }
                     id::UNKNOWN_PATH_SECRET_PACKET_RECEIVED__PEER_ADDRESS__PROTOCOL => {
                         Self(unknown_path_secret_packet_received__peer_address__protocol)
                     }
@@ -1953,6 +1995,13 @@ mod counter {
                     variant_name: &info::Str,
                 );
                 #[link_name =
+            s2n_quic_dc__event__counter__nominal__unknown_path_secret_packet_sent__reason]
+                fn unknown_path_secret_packet_sent__reason(
+                    value: u64,
+                    variant: u64,
+                    variant_name: &info::Str,
+                );
+                #[link_name =
             s2n_quic_dc__event__counter__nominal__unknown_path_secret_packet_received__peer_address__protocol]
                 fn unknown_path_secret_packet_received__peer_address__protocol(
                     value: u64,
@@ -2103,6 +2152,9 @@ mod measure {
                 }
                 id::ACCEPTOR_TCP_PACKET_RECEIVED__PAYLOAD_LEN => {
                     Self(acceptor_tcp_packet_received__payload_len)
+                }
+                id::ACCEPTOR_TCP_TLS_STREAM_ENQUEUED__MAX_FRAGMENT_LENGTH => {
+                    Self(acceptor_tcp_tls_stream_enqueued__max_fragment_length)
                 }
                 id::ACCEPTOR_TCP_STREAM_ENQUEUED__BLOCKED_COUNT => {
                     Self(acceptor_tcp_stream_enqueued__blocked_count)
@@ -2263,11 +2315,20 @@ mod measure {
                 id::STREAM_READ_SOCKET_ERRORED__CAPACITY => {
                     Self(stream_read_socket_errored__capacity)
                 }
+                id::STREAM_READ_TLS_BUFFERED__PLAINTEXT => {
+                    Self(stream_read_tls_buffered__plaintext)
+                }
+                id::STREAM_READ_TLS_BUFFERED__CIPHERTEXT => {
+                    Self(stream_read_tls_buffered__ciphertext)
+                }
                 id::STREAM_DECRYPT_PACKET__FORCED_COPY => {
                     Self(stream_decrypt_packet__forced_copy)
                 }
                 id::STREAM_DECRYPT_PACKET__REQUIRED_APPLICATION_BUFFER => {
                     Self(stream_decrypt_packet__required_application_buffer)
+                }
+                id::STREAM_TLS_CONNECT__MAX_FRAGMENT_LENGTH => {
+                    Self(stream_tls_connect__max_fragment_length)
                 }
                 id::STREAM_PACKET_TRANSMITTED__PACKET_LEN => {
                     Self(stream_packet_transmitted__packet_len)
@@ -2531,6 +2592,9 @@ mod measure {
         s2n_quic_dc__event__measure__acceptor_tcp_packet_received__payload_len]
             fn acceptor_tcp_packet_received__payload_len(value: u64);
             #[link_name =
+        s2n_quic_dc__event__measure__acceptor_tcp_tls_stream_enqueued__max_fragment_length]
+            fn acceptor_tcp_tls_stream_enqueued__max_fragment_length(value: u64);
+            #[link_name =
         s2n_quic_dc__event__measure__acceptor_tcp_stream_enqueued__blocked_count]
             fn acceptor_tcp_stream_enqueued__blocked_count(value: u64);
             #[link_name =
@@ -2708,11 +2772,20 @@ mod measure {
         s2n_quic_dc__event__measure__stream_read_socket_errored__capacity]
             fn stream_read_socket_errored__capacity(value: u64);
             #[link_name =
+        s2n_quic_dc__event__measure__stream_read_tls_buffered__plaintext]
+            fn stream_read_tls_buffered__plaintext(value: u64);
+            #[link_name =
+        s2n_quic_dc__event__measure__stream_read_tls_buffered__ciphertext]
+            fn stream_read_tls_buffered__ciphertext(value: u64);
+            #[link_name =
         s2n_quic_dc__event__measure__stream_decrypt_packet__forced_copy]
             fn stream_decrypt_packet__forced_copy(value: u64);
             #[link_name =
         s2n_quic_dc__event__measure__stream_decrypt_packet__required_application_buffer]
             fn stream_decrypt_packet__required_application_buffer(value: u64);
+            #[link_name =
+        s2n_quic_dc__event__measure__stream_tls_connect__max_fragment_length]
+            fn stream_tls_connect__max_fragment_length(value: u64);
             #[link_name =
         s2n_quic_dc__event__measure__stream_packet_transmitted__packet_len]
             fn stream_packet_transmitted__packet_len(value: u64);
