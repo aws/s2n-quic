@@ -166,8 +166,8 @@ impl<Event: s2n_quic::provider::event::Subscriber> Builder<Event> {
     ///
     /// dc-quic can offload the TLS handshake work to separate threads outside of the main event loop
     /// in order to avoid blocking the event loop. Increase the thread count for better TPS
-    /// in the case of many clients trying to handshake with the server. By default this is set
-    /// to three threads.
+    /// in the case of many clients trying to handshake with the server. By default this is configured
+    /// to be three threads or less.
     /// - 0: Offloading not enabled
     /// - 1+: One extra thread performing offload from primary event loop
     pub fn with_thread_count(mut self, count: usize) -> Self {
