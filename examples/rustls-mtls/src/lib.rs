@@ -6,7 +6,7 @@ use s2n_quic::provider::tls as s2n_quic_tls_provider;
 #[allow(deprecated)]
 use s2n_quic::provider::tls::rustls::rustls::{
     self as rustls_crate,
-    crypto::CryptoProvider,
+    crypto::aws_lc_rs,
     pki_types::{CertificateDer, PrivateKeyDer},
     server::WebPkiClientVerifier,
     Error as RustlsError, RootCertStore,
@@ -49,25 +49,18 @@ impl s2n_quic_tls_provider::Provider for MtlsProvider {
     type Error = RustlsError;
 
     fn start_server(self) -> Result<Self::Server, Self::Error> {
-        #[allow(deprecated)]
-        let cipher_suites = s2n_quic_tls_provider::rustls::DEFAULT_CIPHERSUITES;
-        let default_crypto_provider = CryptoProvider {
-            cipher_suites: cipher_suites.to_vec(),
-            ..rustls_crate::crypto::aws_lc_rs::default_provider()
-        };
-
+        let provider = Arc::new(aws_lc_rs::default_provider());
         let verifier = WebPkiClientVerifier::builder_with_provider(
             Arc::new(self.root_store),
-            default_crypto_provider.into(),
+            provider.clone(),
         )
         .build()
         .unwrap();
 
-        let mut cfg = rustls_crate::ServerConfig::builder_with_protocol_versions(&[
-            &rustls_crate::version::TLS13,
-        ])
-        .with_client_cert_verifier(verifier)
-        .with_single_cert(self.my_cert_chain, self.my_private_key)?;
+        let mut cfg = rustls_crate::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls_crate::version::TLS13])?
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(self.my_cert_chain, self.my_private_key)?;
 
         cfg.ignore_client_order = true;
         cfg.max_fragment_size = None;
@@ -76,7 +69,9 @@ impl s2n_quic_tls_provider::Provider for MtlsProvider {
     }
 
     fn start_client(self) -> Result<Self::Client, Self::Error> {
-        let mut cfg = rustls_crate::ClientConfig::builder()
+        let provider = aws_lc_rs::default_provider().into();
+        let mut cfg = rustls_crate::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls_crate::version::TLS13])?
             .with_root_certificates(self.root_store)
             .with_client_auth_cert(self.my_cert_chain, self.my_private_key)?;
 
