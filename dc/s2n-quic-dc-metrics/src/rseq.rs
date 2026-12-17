@@ -130,7 +130,8 @@ impl<T: Absorb> Channels<T> {
             let ret = unsafe {
                 libc::syscall(
                     libc::SYS_membarrier,
-                    libc::MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED,
+                    libc::MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_RSEQ,
+                    0,
                     0,
                 )
             };
@@ -214,7 +215,8 @@ impl<T: Absorb> Channels<T> {
         let ret = unsafe {
             libc::syscall(
                 libc::SYS_membarrier,
-                libc::MEMBARRIER_CMD_PRIVATE_EXPEDITED,
+                libc::MEMBARRIER_CMD_PRIVATE_EXPEDITED_RSEQ,
+                0, // we are targeting all CPUs, so set flags and CPU to 0
                 0,
             )
         };
@@ -646,28 +648,25 @@ thread_local! {
 }
 
 struct RseqStorage {
-    slot: Box<Rseq>,
+    // Owns the allocation returned by Box::into_raw.
+    slot: NonNull<Rseq>,
     registered: bool,
 }
 
 impl Drop for RseqStorage {
     fn drop(&mut self) {
-        let Some(taken_address) = RSEQ.take() else {
-            return;
-        };
+        RSEQ.set(None);
 
-        if !self.registered {
-            return;
+        if self.registered {
+            if let Err(e) = sys_rseq(self.slot.as_ptr(), 1 /* RSEQ_FLAGS_UNREGISTER */) {
+                // The kernel may still write to this allocation until the thread exits.
+                eprintln!("failed to deregister rseq on thread death, leaking allocation: {e:?}");
+                return;
+            }
         }
 
-        // Unregister rseq before we free the memory. This avoids the kernel writing to it while
-        // the thread is dying and clobbering something else that happens to get allocated there.
-        if let Err(e) = sys_rseq(
-            taken_address.as_ptr(),
-            1i32, /* RSEQ_FLAGS_UNREGISTER */
-        ) {
-            eprintln!("failed to deregister rseq on thread death: {e:?}");
-        }
+        // SAFETY: We own the allocation, and the kernel no longer holds a pointer to it.
+        drop(unsafe { Box::from_raw(self.slot.as_ptr()) });
     }
 }
 
@@ -722,20 +721,19 @@ fn rseq_init() -> NonNull<Rseq> {
         return ptr;
     }
 
-    // Register the main thread with rseq.
-    let mut rseq_ptr = RseqStorage {
-        slot: Box::new(Rseq {
-            cpu_id_start: 0,
-            cpu_id: 0,
-            rseq_cs: 0,
-            flags: 0,
-        }),
+    // Register the current thread with rseq.
+    let rseq_ptr = NonNull::new(Box::into_raw(Box::new(Rseq {
+        cpu_id_start: 0,
+        cpu_id: 0,
+        rseq_cs: 0,
+        flags: 0,
+    })))
+    .unwrap();
+    RSEQ_ALLOC.set(Some(RseqStorage {
+        slot: rseq_ptr,
         registered: false,
-    };
-
-    RSEQ.set(Some(NonNull::new(&raw mut *rseq_ptr.slot).unwrap()));
-    RSEQ_ALLOC.set(Some(rseq_ptr));
-    let rseq_ptr = RSEQ.get().unwrap();
+    }));
+    RSEQ.set(Some(rseq_ptr));
 
     match sys_rseq(rseq_ptr.as_ptr(), 0) {
         Ok(()) => {
@@ -802,7 +800,14 @@ fn thread_plus_offset(offset: libc::ptrdiff_t) -> *mut std::ffi::c_void {
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn from_libc() -> std::io::Result<*mut Rseq> {
-    let _size = dlsym(c"__rseq_size")?.cast::<u32>();
+    let size = dlsym(c"__rseq_size")?.cast::<libc::c_uint>();
+    // Glibc reports zero if it did not register rseq. Its reported size can exclude
+    // the trailing padding from Rseq's alignment.
+    let min_size = std::mem::offset_of!(Rseq, flags) + std::mem::size_of::<u32>();
+    if (unsafe { size.read() } as usize) < min_size {
+        return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+    }
+
     let offset = dlsym(c"__rseq_offset")?.cast::<libc::ptrdiff_t>(); // ptrdiff_t
     let _flags = dlsym(c"__rseq_flags")?.cast::<u32>();
 
@@ -911,6 +916,29 @@ mod tests {
 
         let count = channels.get_mut(0, |v| v.value);
         assert_eq!(count, total_events as u64);
+    }
+
+    #[test]
+    fn test_steal_pages_while_sending() {
+        let channels = Channels::<TestAbsorber>::new();
+        let index = channels.allocate();
+        let total_events = 16 * SLOTS;
+
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                for _ in 0..total_events {
+                    channels.send_event(0);
+                }
+            });
+
+            while !writer.is_finished() {
+                channels.steal_pages();
+            }
+            writer.join().unwrap();
+        });
+
+        channels.steal_pages();
+        assert_eq!(channels.get_mut(index, |v| v.value), total_events as u64);
     }
 
     #[test]
