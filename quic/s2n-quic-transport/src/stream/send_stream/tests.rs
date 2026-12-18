@@ -2576,6 +2576,34 @@ fn stream_reports_stream_size_based_on_acquired_connection_window() {
 }
 
 #[test]
+fn reset_final_size_does_not_exceed_peer_stream_limit() {
+    let test_env_config = TestEnvironmentConfig {
+        max_send_buffer_size: 5000,
+        initial_send_window: 1000,
+        initial_connection_send_window_size: 100 * 1024,
+        stream_id: StreamId::initial(endpoint::Type::Client, StreamType::Unidirectional),
+        local_endpoint_type: endpoint::Type::Client,
+        ..Default::default()
+    };
+    let mut test_env = setup_stream_test_env_with_config(test_env_config);
+    let reset_error_code = ApplicationErrorCode::new(0x3333_4444).unwrap();
+    execute_instructions(
+        &mut test_env,
+        &[
+            // More data is buffered than the peer's stream window allows
+            Instruction::EnqueueData(VarInt::from_u32(0), 5000, true),
+            Instruction::CheckInterests(stream_interests(&["tx"])),
+            Instruction::CheckDataTx(VarInt::from_u32(0), 1000, false, false, pn(0)),
+            Instruction::CheckStreamDataBlockedTx(VarInt::from_u32(1000), pn(1)),
+            Instruction::Reset(reset_error_code, true),
+            Instruction::CheckInterests(stream_interests(&["tx"])),
+            // The final size must not exceed the advertised stream limit
+            Instruction::CheckResetTx(reset_error_code, pn(2), VarInt::from_u32(1000)),
+        ],
+    );
+}
+
+#[test]
 fn resetting_a_stream_takes_priority() {
     let error_code = ApplicationErrorCode::new(123).unwrap();
 
