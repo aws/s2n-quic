@@ -11,7 +11,9 @@ pub trait Provider: 'static {
     fn start(self) -> Result<Self::Generator, Self::Error>;
 }
 
-pub use self::rand::{Provider as Default, Random};
+pub use self::rand::Provider as Default;
+#[cfg(any(test, feature = "unstable-provider-random"))]
+pub use self::rand::Random;
 
 impl_provider_utils!();
 
