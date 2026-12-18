@@ -486,7 +486,7 @@ impl CongestionController for BbrCongestionController {
         &mut self,
         lost_bytes: u32,
         packet_info: Self::PacketInfo,
-        _persistent_congestion: bool,
+        persistent_congestion: bool,
         new_loss_burst: bool,
         random_generator: &mut dyn random::Generator,
         timestamp: Timestamp,
@@ -510,6 +510,18 @@ impl CongestionController for BbrCongestionController {
             timestamp,
             publisher,
         );
+
+        //= https://www.rfc-editor.org/rfc/rfc9002#section-7.6.2
+        //# When persistent congestion is declared, the sender's congestion
+        //# window MUST be reduced to the minimum congestion window
+        //# (kMinimumWindow), similar to a TCP sender's response on an RTO
+        //# [RFC5681].
+        if persistent_congestion {
+            self.cwnd = Self::minimum_window(self.max_datagram_size);
+            // prior_cwnd only grows, so clear it to prevent exiting ProbeRTT from restoring the
+            // congestion window from before persistent congestion
+            self.prior_cwnd = 0;
+        }
     }
 
     #[inline]

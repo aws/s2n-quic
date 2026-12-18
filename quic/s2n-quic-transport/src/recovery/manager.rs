@@ -14,7 +14,10 @@ use s2n_quic_core::{
     frame,
     frame::ack::EcnCounts,
     inet::ExplicitCongestionNotification,
-    packet::number::{PacketNumber, PacketNumberRange, PacketNumberSpace},
+    packet::{
+        self,
+        number::{PacketNumber, PacketNumberRange, PacketNumberSpace},
+    },
     recovery::{congestion_controller, persistent_congestion, CongestionController, Pto},
     time::{timer, timer::Provider, Timer, Timestamp},
     transport,
@@ -39,6 +42,11 @@ pub struct Manager<Config: endpoint::Config> {
     //# An association of packet numbers in a packet number space to information about them.
     //  These are packets that are pending acknowledgement.
     sent_packets: SentPackets<<<Config::CongestionControllerEndpoint as congestion_controller::Endpoint>::CongestionController as congestion_controller::CongestionController>::PacketInfo>,
+
+    // Packet numbers that were skipped and never sent, for example before a PTO probe.
+    // Packet numbers before the oldest packet in `sent_packets` are removed the next time a
+    // packet number is skipped.
+    skipped_packets: packet::number::Map<()>,
 
     // Timer set when packets may be declared lost at a time in the future
     loss_timer: Timer,
@@ -118,6 +126,7 @@ impl<Config: endpoint::Config> Manager<Config> {
             space,
             largest_acked_packet: None,
             sent_packets: SentPackets::default(),
+            skipped_packets: Default::default(),
             loss_timer: Timer::default(),
             pto: Pto::default(),
             time_of_last_ack_eliciting_packet: None,
@@ -273,6 +282,22 @@ impl<Config: endpoint::Config> Manager<Config> {
             //# packet is sent or acknowledged,
             self.pto_update_pending = true;
         }
+    }
+
+    /// Invoked when a packet number was skipped and never sent
+    pub fn on_packet_number_skipped(&mut self, packet_number: PacketNumber) {
+        // Skipped packet numbers before the oldest sent packet are no longer needed for
+        // persistent congestion, since they can't be between two lost packets
+        if !self.skipped_packets.is_empty() && !self.sent_packets.is_empty() {
+            let oldest_sent = self.sent_packets.get_range().start();
+            let start = self.skipped_packets.get_range().start();
+            if let Some(end) = oldest_sent.prev().filter(|end| *end >= start) {
+                self.skipped_packets
+                    .remove_range(PacketNumberRange::new(start, end));
+            }
+        }
+
+        self.skipped_packets.insert(packet_number, ());
     }
 
     /// Invoked after a burst of packets has completed transmitting
@@ -872,6 +897,7 @@ impl<Config: endpoint::Config> Manager<Config> {
 
         let mut smallest_lost_packet = None;
         let mut largest_lost_packet = None;
+        let mut skipped_packets = self.skipped_packets.iter().peekable();
         for (unacked_packet_number, unacked_sent_info) in self.sent_packets.iter() {
             if unacked_packet_number > largest_acked_packet {
                 // sent_packets is ordered by packet number, so all remaining packets will be larger
@@ -903,6 +929,14 @@ impl<Config: endpoint::Config> Manager<Config> {
                     let range =
                         PacketNumberRange::new(unacked_packet_number, unacked_packet_number);
                     context.on_packet_loss(&range, publisher);
+
+                    // Skipped packet numbers were never sent, so they can't end a persistent
+                    // congestion period the way an acknowledged packet does
+                    while let Some((skipped_packet_number, _)) =
+                        skipped_packets.next_if(|(pn, _)| *pn < unacked_packet_number)
+                    {
+                        persistent_congestion_calculator.on_skipped_packet(skipped_packet_number);
+                    }
 
                     persistent_congestion_calculator
                         .on_lost_packet(unacked_packet_number, unacked_sent_info);

@@ -2368,6 +2368,425 @@ fn persistent_congestion() {
     );
 }
 
+//= https://www.rfc-editor.org/rfc/rfc9002#section-7.6.2
+//= type=test
+//#     *  across all packet number spaces, none of the packets sent between
+//#        the send times of these two packets are acknowledged;
+#[test]
+fn persistent_congestion_skipped_packet_numbers() {
+    let space = PacketNumberSpace::ApplicationData;
+    let mut manager = ServerManager::new(space);
+    let mut path_manager = helper_generate_path_manager(Duration::from_millis(10));
+    let ecn = ExplicitCongestionNotification::default();
+    let mut context = MockContext::new(&mut path_manager);
+    let mut publisher = Publisher::snapshot();
+
+    let time_zero = time::now() + Duration::from_secs(10);
+    context.path_mut().rtt_estimator.update_rtt(
+        Duration::from_millis(10),
+        Duration::from_millis(600),
+        time::now(),
+        true,
+        space,
+    );
+
+    let mut outcome = transmission::Outcome {
+        ack_elicitation: AckElicitation::Eliciting,
+        is_congestion_controlled: true,
+        bytes_sent: 1,
+        bytes_progressed: 0,
+    };
+
+    // t=0-1: Send packets #1 - #2 (app data)
+    for t in 0..=1 {
+        manager.on_packet_sent(
+            space.new_packet_number(VarInt::from_u8(t + 1)),
+            outcome,
+            time_zero + Duration::from_secs(t.into()),
+            ecn,
+            transmission::Mode::Normal,
+            None,
+            &mut context,
+            &mut publisher,
+        );
+    }
+
+    // t=1.2: Recv acknowledgement of #1
+    ack_packets(
+        1..=1,
+        time_zero + Duration::from_millis(1200),
+        &mut context,
+        &mut manager,
+        None,
+        &mut publisher,
+    );
+
+    // t=2-6: Send packets #3 - #7 (app data)
+    outcome.ack_elicitation = AckElicitation::NonEliciting;
+    for t in 2..=6 {
+        manager.on_packet_sent(
+            space.new_packet_number(VarInt::from_u8(t + 1)),
+            outcome,
+            time_zero + Duration::from_secs(t.into()),
+            ecn,
+            transmission::Mode::Normal,
+            None,
+            &mut context,
+            &mut publisher,
+        );
+    }
+    outcome.ack_elicitation = AckElicitation::Eliciting;
+
+    // t=8: Send packet #9 (PTO 1), #8 is skipped
+    manager.on_packet_sent(
+        space.new_packet_number(VarInt::from_u8(9)),
+        outcome,
+        time_zero + Duration::from_secs(8),
+        ecn,
+        transmission::Mode::Normal,
+        None,
+        &mut context,
+        &mut publisher,
+    );
+    manager.on_packet_number_skipped(space.new_packet_number(VarInt::from_u8(8)));
+
+    // t=12: Send packet #11 (PTO 2), #10 is skipped
+    manager.on_packet_sent(
+        space.new_packet_number(VarInt::from_u8(11)),
+        outcome,
+        time_zero + Duration::from_secs(12),
+        ecn,
+        transmission::Mode::Normal,
+        None,
+        &mut context,
+        &mut publisher,
+    );
+    manager.on_packet_number_skipped(space.new_packet_number(VarInt::from_u8(10)));
+
+    // t=12.2: Recv acknowledgement of #11
+    ack_packets(
+        11..=11,
+        time_zero + Duration::from_millis(12200),
+        &mut context,
+        &mut manager,
+        None,
+        &mut publisher,
+    );
+
+    // Packets 2 through 7 and 9 are lost. #8 was never sent, so it doesn't end the period
+    // from #2 (t=1) to #9 (t=8).
+    assert_eq!(7, context.on_packet_loss_count);
+    assert_eq!(
+        Some(true),
+        context.path().congestion_controller.persistent_congestion
+    );
+}
+
+#[test]
+fn persistent_congestion_skipped_packet_number_before_acked_packet() {
+    let space = PacketNumberSpace::ApplicationData;
+    let mut manager = ServerManager::new(space);
+    let mut path_manager = helper_generate_path_manager(Duration::from_millis(10));
+    let ecn = ExplicitCongestionNotification::default();
+    let mut context = MockContext::new(&mut path_manager);
+    let mut publisher = Publisher::snapshot();
+
+    let time_zero = time::now() + Duration::from_secs(10);
+    context.path_mut().rtt_estimator.update_rtt(
+        Duration::from_millis(10),
+        Duration::from_millis(600),
+        time::now(),
+        true,
+        space,
+    );
+
+    let outcome = transmission::Outcome {
+        ack_elicitation: AckElicitation::Eliciting,
+        is_congestion_controlled: true,
+        bytes_sent: 1,
+        bytes_progressed: 0,
+    };
+
+    // t=0: Send packet #1
+    manager.on_packet_sent(
+        space.new_packet_number(VarInt::from_u8(1)),
+        outcome,
+        time_zero,
+        ecn,
+        transmission::Mode::Normal,
+        None,
+        &mut context,
+        &mut publisher,
+    );
+
+    // t=1: Send packet #2
+    manager.on_packet_sent(
+        space.new_packet_number(VarInt::from_u8(2)),
+        outcome,
+        time_zero + Duration::from_millis(1000),
+        ecn,
+        transmission::Mode::Normal,
+        None,
+        &mut context,
+        &mut publisher,
+    );
+
+    // t=1.001: Send packet #4, #3 is skipped
+    manager.on_packet_sent(
+        space.new_packet_number(VarInt::from_u8(4)),
+        outcome,
+        time_zero + Duration::from_millis(1001),
+        ecn,
+        transmission::Mode::Normal,
+        None,
+        &mut context,
+        &mut publisher,
+    );
+    manager.on_packet_number_skipped(space.new_packet_number(VarInt::from_u8(3)));
+
+    // t=1.01: Recv acknowledgement of #1
+    ack_packets(
+        1..=1,
+        time_zero + Duration::from_millis(1010),
+        &mut context,
+        &mut manager,
+        None,
+        &mut publisher,
+    );
+
+    // t=1.01: Recv acknowledgement of #4, #2 is not lost yet
+    ack_packets(
+        4..=4,
+        time_zero + Duration::from_millis(1010),
+        &mut context,
+        &mut manager,
+        None,
+        &mut publisher,
+    );
+    assert_eq!(0, context.on_packet_loss_count);
+
+    // t=8: Send packet #5 (PTO 1)
+    manager.on_packet_sent(
+        space.new_packet_number(VarInt::from_u8(5)),
+        outcome,
+        time_zero + Duration::from_millis(8000),
+        ecn,
+        transmission::Mode::Normal,
+        None,
+        &mut context,
+        &mut publisher,
+    );
+
+    // t=12: Send packet #6 (PTO 2)
+    manager.on_packet_sent(
+        space.new_packet_number(VarInt::from_u8(6)),
+        outcome,
+        time_zero + Duration::from_millis(12000),
+        ecn,
+        transmission::Mode::Normal,
+        None,
+        &mut context,
+        &mut publisher,
+    );
+
+    // t=12.2: Recv acknowledgement of #6
+    ack_packets(
+        6..=6,
+        time_zero + Duration::from_millis(12200),
+        &mut context,
+        &mut manager,
+        None,
+        &mut publisher,
+    );
+
+    // #2 and #5 are lost, but #4 was acknowledged between them, so they are not part of the
+    // same period, even though #3 was skipped.
+    assert_eq!(2, context.on_packet_loss_count);
+    assert_eq!(
+        Some(false),
+        context.path().congestion_controller.persistent_congestion
+    );
+}
+
+#[test]
+fn persistent_congestion_lost_mtu_probe_within_period() {
+    let space = PacketNumberSpace::ApplicationData;
+    let mut manager = ServerManager::new(space);
+    let mut path_manager = helper_generate_path_manager(Duration::from_millis(10));
+    let ecn = ExplicitCongestionNotification::default();
+    let mut context = MockContext::new(&mut path_manager);
+    let mut publisher = Publisher::snapshot();
+
+    let time_zero = time::now() + Duration::from_secs(10);
+    context.path_mut().rtt_estimator.update_rtt(
+        Duration::from_millis(10),
+        Duration::from_millis(600),
+        time::now(),
+        true,
+        space,
+    );
+
+    let outcome = transmission::Outcome {
+        ack_elicitation: AckElicitation::Eliciting,
+        is_congestion_controlled: true,
+        bytes_sent: 1,
+        bytes_progressed: 0,
+    };
+
+    // t=0-1: Send packets #1 - #2 (app data)
+    for t in 0..=1 {
+        manager.on_packet_sent(
+            space.new_packet_number(VarInt::from_u8(t + 1)),
+            outcome,
+            time_zero + Duration::from_secs(t.into()),
+            ecn,
+            transmission::Mode::Normal,
+            None,
+            &mut context,
+            &mut publisher,
+        );
+    }
+
+    // t=1.2: Recv acknowledgement of #1
+    ack_packets(
+        1..=1,
+        time_zero + Duration::from_millis(1200),
+        &mut context,
+        &mut manager,
+        None,
+        &mut publisher,
+    );
+
+    // t=2: Send packet #3 (MTU probe)
+    manager.on_packet_sent(
+        space.new_packet_number(VarInt::from_u8(3)),
+        outcome,
+        time_zero + Duration::from_secs(2),
+        ecn,
+        transmission::Mode::MtuProbing,
+        None,
+        &mut context,
+        &mut publisher,
+    );
+
+    // t=8: Send packet #4 (PTO 1)
+    manager.on_packet_sent(
+        space.new_packet_number(VarInt::from_u8(4)),
+        outcome,
+        time_zero + Duration::from_secs(8),
+        ecn,
+        transmission::Mode::Normal,
+        None,
+        &mut context,
+        &mut publisher,
+    );
+
+    // t=12: Send packet #5 (PTO 2)
+    manager.on_packet_sent(
+        space.new_packet_number(VarInt::from_u8(5)),
+        outcome,
+        time_zero + Duration::from_secs(12),
+        ecn,
+        transmission::Mode::Normal,
+        None,
+        &mut context,
+        &mut publisher,
+    );
+
+    // t=12.2: Recv acknowledgement of #5
+    ack_packets(
+        5..=5,
+        time_zero + Duration::from_millis(12200),
+        &mut context,
+        &mut manager,
+        None,
+        &mut publisher,
+    );
+
+    // #2 through #4 are lost. The lost MTU probe #3 was not acknowledged, so the period
+    // runs from #2 (t=1) to #4 (t=8).
+    assert_eq!(3, context.on_packet_loss_count);
+    assert_eq!(
+        Some(true),
+        context.path().congestion_controller.persistent_congestion
+    );
+}
+
+#[test]
+fn skipped_packet_numbers_before_oldest_sent_packet_are_removed() {
+    let space = PacketNumberSpace::ApplicationData;
+    let mut manager = ServerManager::new(space);
+    let mut path_manager = helper_generate_path_manager(Duration::from_millis(10));
+    let ecn = ExplicitCongestionNotification::default();
+    let mut context = MockContext::new(&mut path_manager);
+    let mut publisher = Publisher::no_snapshot();
+    let time_zero = time::now() + Duration::from_secs(10);
+
+    let outcome = transmission::Outcome {
+        ack_elicitation: AckElicitation::Eliciting,
+        is_congestion_controlled: true,
+        bytes_sent: 1,
+        bytes_progressed: 0,
+    };
+
+    // Send packets #1, #3 and #5, #2 and #4 are skipped
+    for packet_number in [1, 3, 5] {
+        manager.on_packet_sent(
+            space.new_packet_number(VarInt::from_u8(packet_number)),
+            outcome,
+            time_zero,
+            ecn,
+            transmission::Mode::Normal,
+            None,
+            &mut context,
+            &mut publisher,
+        );
+        if packet_number > 1 {
+            manager.on_packet_number_skipped(
+                space.new_packet_number(VarInt::from_u8(packet_number - 1)),
+            );
+        }
+    }
+
+    // Recv acknowledgement of #1 and #3
+    ack_packets(
+        1..=1,
+        time_zero,
+        &mut context,
+        &mut manager,
+        None,
+        &mut publisher,
+    );
+    ack_packets(
+        3..=3,
+        time_zero,
+        &mut context,
+        &mut manager,
+        None,
+        &mut publisher,
+    );
+
+    // Send packet #7, #6 is skipped. #5 is now the oldest sent packet, so #2 and #4 are removed.
+    manager.on_packet_sent(
+        space.new_packet_number(VarInt::from_u8(7)),
+        outcome,
+        time_zero,
+        ecn,
+        transmission::Mode::Normal,
+        None,
+        &mut context,
+        &mut publisher,
+    );
+    manager.on_packet_number_skipped(space.new_packet_number(VarInt::from_u8(6)));
+
+    let skipped: Vec<_> = manager
+        .skipped_packets
+        .iter()
+        .map(|(packet_number, _)| packet_number.as_u64())
+        .collect();
+    assert_eq!(vec![6], skipped);
+}
+
 //= https://www.rfc-editor.org/rfc/rfc9002#section-7.6
 //= type=test
 #[test]
@@ -2435,7 +2854,8 @@ fn persistent_congestion_multiple_periods() {
         );
     }
 
-    // Skip packet #8, which ends one persistent congestion period.
+    // The gap at #8 stands in for an acknowledged packet, which ends one persistent
+    // congestion period.
 
     // t=8: Send packet #9 (app data)
     manager.on_packet_sent(

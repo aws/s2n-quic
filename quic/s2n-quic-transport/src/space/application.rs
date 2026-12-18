@@ -170,9 +170,6 @@ impl<Config: endpoint::Config> ApplicationSpace<Config> {
             //= https://www.rfc-editor.org/rfc/rfc9002#section-6.2.4
             //# If the sender wants to elicit a faster acknowledgement on PTO, it can
             //# skip a packet number to eliminate the acknowledgment delay.
-
-            // TODO Does this interact negatively with persistent congestion detection, which
-            //      relies on consecutive packet numbers?
             packet_number = packet_number.next().unwrap();
         }
 
@@ -184,9 +181,6 @@ impl<Config: endpoint::Config> ApplicationSpace<Config> {
                 //# network supports.  An endpoint MAY skip packet numbers when sending
                 //# packets to detect this behavior.  An endpoint can then immediately
                 //# close the connection with a connection error of type PROTOCOL_VIOLATION
-                //
-                // TODO Does this interact negatively with persistent congestion detection, which
-                //      relies on consecutive packet numbers?
 
                 // dont skip an additional packet if already skipping a packet for PTO probing
                 if let Some(skip_packet_number) = skipped_packet_number.pto {
@@ -294,6 +288,13 @@ impl<Config: endpoint::Config> ApplicationSpace<Config> {
             &mut recovery_context,
             context.publisher,
         );
+
+        // `opt_ack` is the same packet number as `pto` if both are set
+        if let Some(skip_packet_number) =
+            skipped_packet_number.pto.or(skipped_packet_number.opt_ack)
+        {
+            recovery_manager.on_packet_number_skipped(skip_packet_number);
+        }
 
         // reset the keep alive timer after sending an ack-eliciting packet
         if outcome.ack_elicitation.is_ack_eliciting() {
