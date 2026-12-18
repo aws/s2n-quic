@@ -37,7 +37,8 @@ index 93664f0..f0fa93e 100644
          ipv4_address: 193.167.100.2
          ipv6_address: fd00:cafe:cafe:100::2
      extra_hosts:
-@@ -41,6 +45,7 @@ services:       - SSLKEYLOGFILE=/logs/keys.log
+@@ -41,6 +45,7 @@ services:
+       - SSLKEYLOGFILE=/logs/keys.log
        - QLOGDIR=/logs/qlog/
        - TESTCASE=$TESTCASE_SERVER
 +      - TEST_TYPE=$TEST_TYPE
