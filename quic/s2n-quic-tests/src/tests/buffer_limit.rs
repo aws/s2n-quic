@@ -8,9 +8,21 @@ use s2n_quic::{
 };
 use s2n_quic_core::{crypto::tls::Error as TlsError, transport};
 
-// It helps to expand the Client Hello size to excced 64 KB, by filling
-// the alpn extension in Client Hello with 64064 bytes.
-static FAKE_PROTOCOL_COUNT: u16 = 4576;
+// Expand the Client Hello size to exceed 64 KB by filling the ALPN extension
+// with fake protocols.
+//
+// rustls encodes the entire ClientHello extension block with a u16 length
+// prefix, so the block cannot exceed 65535 bytes. Its fixed overhead (key
+// shares in particular) leaves room for fewer fake protocols than s2n-tls.
+// Use the largest count that rustls can encode while still producing a
+// ClientHello larger than 64 KB.
+static FAKE_PROTOCOL_COUNT: u16 = if cfg!(all(target_os = "windows", target_env = "msvc")) {
+    // rustls: 65528-byte extension block, 65578-byte ClientHello
+    4574
+} else {
+    // s2n-tls: 65557-byte ClientHello
+    4576
+};
 // Maximum handshake message size is 64KB in S2N-TLS and Rustls.
 static MAXIMUM_HANDSHAKE_MESSAGE_SIZE: usize = 65536;
 
