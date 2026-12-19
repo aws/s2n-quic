@@ -63,6 +63,7 @@ const DC_HANDSHAKE_TIMEOUT_ERROR: u32 = 2;
 /// Number of threads used to make progress on the TLS handshake
 pub const DEFAULT_THREAD_COUNT: usize = 3;
 
+const OFFLOAD_RUNTIME_METRICS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 const BUFFER_SIZE: usize = 16 * 1024;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync + 'static>;
@@ -199,9 +200,16 @@ impl Server {
                 .enable_all()
                 .build()?;
 
-            let monitor = builder
-                .registry
-                .map(|registry| registry.register_task_monitor("HsOffload"));
+            let monitor = builder.registry.as_ref().map(|registry| {
+                // Runtime-level metrics (queue depth, worker busy %) show whether the offload
+                // threadpool is saturated. These are a no-op unless built with `tokio_unstable`.
+                registry.instrument_runtime(
+                    "HsOffload",
+                    runtime.handle(),
+                    OFFLOAD_RUNTIME_METRICS_INTERVAL,
+                );
+                registry.register_task_monitor("HsOffload")
+            });
 
             let tls = s2n_quic::provider::tls::offload::OffloadBuilder::new()
                 .with_endpoint(tls_materials_provider)
