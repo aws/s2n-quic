@@ -50,6 +50,7 @@ pub mod testing {
         pub integrity_limit: u64,
         pub derivations: u64,
         pub fail_on_decrypt: bool,
+        pub fail_on_encrypt: bool,
     }
 
     impl Key {
@@ -67,6 +68,7 @@ pub mod testing {
                 integrity_limit: 64,
                 derivations: 0,
                 fail_on_decrypt: false,
+                fail_on_encrypt: false,
             }
         }
     }
@@ -93,6 +95,10 @@ pub mod testing {
             _header: &[u8],
             payload: &mut scatter::Buffer,
         ) -> Result<(), packet_protection::Error> {
+            if self.fail_on_encrypt {
+                return Err(packet_protection::Error::INTERNAL_ERROR);
+            }
+
             // copy any bytes into the final slice
             payload.flatten();
             Ok(())
@@ -135,6 +141,7 @@ pub mod testing {
                 confidentiality_limit: self.confidentiality_limit,
                 derivations: self.derivations + 1,
                 fail_on_decrypt: self.fail_on_decrypt,
+                fail_on_encrypt: self.fail_on_encrypt,
             }
         }
     }
