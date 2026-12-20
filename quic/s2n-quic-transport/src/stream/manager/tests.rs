@@ -2058,6 +2058,48 @@ fn closing_stream_manager_without_error_returns_none() {
     }
 }
 
+/// An idle timeout is reported to accept calls as an error, consistent with
+/// the open and stream APIs
+#[test]
+fn closing_stream_manager_with_idle_timeout_returns_error() {
+    for initiator_type in [endpoint::Type::Server, endpoint::Type::Client] {
+        for local_ep_type in [endpoint::Type::Server, endpoint::Type::Client] {
+            let is_remote_initialized = local_ep_type != initiator_type;
+            if !is_remote_initialized {
+                continue;
+            }
+
+            for stream_type in [StreamType::Bidirectional, StreamType::Unidirectional] {
+                let mut manager = create_stream_manager(local_ep_type);
+                let (accept_waker, accept_wake_counter) = new_count_waker();
+
+                assert_eq!(
+                    Poll::Pending,
+                    manager.poll_accept(Some(stream_type), &Context::from_waker(&accept_waker))
+                );
+                assert_eq!(accept_wake_counter, 0);
+
+                // Close the StreamManager due to the idle timer expiring
+                // This should wake up the accept call
+                manager.close(connection::Error::idle_timer_expired());
+                assert_eq!(accept_wake_counter, 1);
+
+                // Accept should report the idle timeout as an error
+                assert!(matches!(
+                    manager.poll_accept(Some(stream_type), &Context::from_waker(&accept_waker)),
+                    Poll::Ready(Err(connection::Error::IdleTimerExpired { .. })),
+                ));
+
+                // Opening a stream reports the same error
+                assert!(matches!(
+                    try_open(&mut manager, stream_type),
+                    Err(connection::Error::IdleTimerExpired { .. }),
+                ));
+            }
+        }
+    }
+}
+
 #[test]
 fn add_and_remove_streams_from_on_connection_window_lists() {
     let mut manager = create_stream_manager(endpoint::Type::Server);

@@ -13,7 +13,9 @@ macro_rules! impl_accept_api {
         /// The method will return
         /// - `Ok(Some(stream)))` if a [`PeerStream`](`crate::stream::PeerStream`) was accepted
         /// - `Ok(None)` if the connection was closed without an error
-        /// - `Err(stream_error)` if no stream could be accepted due to an error
+        /// - `Err(stream_error)` if no stream could be accepted due to an error.
+        ///   This includes the connection's idle timer expiring, which is reported as
+        ///   [`connection::Error::IdleTimerExpired`](`crate::connection::Error::IdleTimerExpired`)
         ///
         /// # Examples
         ///
@@ -40,7 +42,9 @@ macro_rules! impl_accept_api {
         /// The method will return
         /// - `Poll::Ready(Ok(Some(stream)))` if a [`PeerStream`](`crate::stream::PeerStream`) was accepted
         /// - `Poll::Ready(Ok(None))` if the connection was closed without an error
-        /// - `Poll::Ready(Err(stream_error))` if no stream could be accepted due to an error
+        /// - `Poll::Ready(Err(stream_error))` if no stream could be accepted due to an error.
+        ///   This includes the connection's idle timer expiring, which is reported as
+        ///   [`connection::Error::IdleTimerExpired`](`crate::connection::Error::IdleTimerExpired`)
         /// - `Poll::Pending` if no new [`PeerStream`](`crate::stream::PeerStream`) was accepted by the connection yet.
         ///   In this case the caller must retry calling [`Self::poll_accept`].
         ///   For this purpose the method will save the [`core::task::Waker`]
@@ -77,7 +81,9 @@ macro_rules! impl_accept_bidirectional_api {
         /// The method will return
         /// - `Ok(Some(stream)))` if a [`BidirectionalStream`](`crate::stream::BidirectionalStream`) was accepted
         /// - `Ok(None)` if the connection was closed without an error
-        /// - `Err(stream_error)` if no stream could be accepted due to an error
+        /// - `Err(stream_error)` if no stream could be accepted due to an error.
+        ///   This includes the connection's idle timer expiring, which is reported as
+        ///   [`connection::Error::IdleTimerExpired`](`crate::connection::Error::IdleTimerExpired`)
         ///
         /// # Examples
         ///
@@ -104,7 +110,9 @@ macro_rules! impl_accept_bidirectional_api {
         /// The method will return
         /// - `Poll::Ready(Ok(Some(stream)))` if a [`BidirectionalStream`](`crate::stream::BidirectionalStream`) was accepted
         /// - `Poll::Ready(Ok(None))` if the connection was closed without an error
-        /// - `Poll::Ready(Err(stream_error))` if no stream could be accepted due to an error
+        /// - `Poll::Ready(Err(stream_error))` if no stream could be accepted due to an error.
+        ///   This includes the connection's idle timer expiring, which is reported as
+        ///   [`connection::Error::IdleTimerExpired`](`crate::connection::Error::IdleTimerExpired`)
         /// - `Poll::Pending` if no new [`BidirectionalStream`](`crate::stream::BidirectionalStream`) was accepted by the connection yet.
         ///   In this case the caller must retry calling [`Self::poll_accept_bidirectional_stream`].
         ///   For this purpose the method will save the [`core::task::Waker`]
@@ -132,7 +140,9 @@ macro_rules! impl_accept_receive_api {
         /// The method will return
         /// - `Ok(Some(stream)))` if a [`ReceiveStream`](`crate::stream::ReceiveStream`) was accepted
         /// - `Ok(None)` if the connection was closed without an error
-        /// - `Err(stream_error)` if no stream could be accepted due to an error
+        /// - `Err(stream_error)` if no stream could be accepted due to an error.
+        ///   This includes the connection's idle timer expiring, which is reported as
+        ///   [`connection::Error::IdleTimerExpired`](`crate::connection::Error::IdleTimerExpired`)
         ///
         /// # Examples
         ///
@@ -159,7 +169,9 @@ macro_rules! impl_accept_receive_api {
         /// The method will return
         /// - `Poll::Ready(Ok(Some(stream)))` if a [`ReceiveStream`](`crate::stream::ReceiveStream`) was accepted
         /// - `Poll::Ready(Ok(None))` if the connection was closed without an error
-        /// - `Poll::Ready(Err(stream_error))` if no stream could be accepted due to an error
+        /// - `Poll::Ready(Err(stream_error))` if no stream could be accepted due to an error.
+        ///   This includes the connection's idle timer expiring, which is reported as
+        ///   [`connection::Error::IdleTimerExpired`](`crate::connection::Error::IdleTimerExpired`)
         /// - `Poll::Pending` if no new [`ReceiveStream`](`crate::stream::ReceiveStream`) was accepted by the connection yet.
         ///   In this case the caller must retry calling [`Self::poll_accept_receive_stream`].
         ///   For this purpose the method will save the [`core::task::Waker`]

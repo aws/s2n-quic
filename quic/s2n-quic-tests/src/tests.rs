@@ -33,6 +33,7 @@ mod deduplicate;
 mod endpoint_limits;
 mod exporter;
 mod handshake_cid_rotation;
+mod idle_timeout;
 mod initial_rtt;
 mod interceptor;
 mod issue_1361;
