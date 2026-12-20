@@ -183,7 +183,7 @@ impl<Cfg: Config> s2n_quic_core::endpoint::Endpoint for Endpoint<Cfg> {
         cx: &mut task::Context<'_>,
         clock: &C,
     ) -> Poll<Result<usize, s2n_quic_core::endpoint::CloseError>> {
-        if self.close_handle.poll_interest().is_ready() // poll for close interest
+        if self.close_handle.poll_interest(cx).is_ready() // poll for close interest
             && self.connections.is_empty() // wait for all connections to close gracefully
             && self.connections.is_open()
         {
@@ -257,7 +257,10 @@ impl<Cfg: Config> s2n_quic_core::endpoint::Endpoint for Endpoint<Cfg> {
                         }
                     }
                     Poll::Ready(None) => {
-                        // the client handle has been dropped so break from loop
+                        // last client handle dropped: re-check since nothing else may wake an idle endpoint
+                        if !self.connections.is_open() {
+                            return Poll::Ready(Err(s2n_quic_core::endpoint::CloseError));
+                        }
                         break;
                     }
                 }
