@@ -61,7 +61,7 @@ const DC_HANDSHAKE_INCOMPLETE_ERROR: u32 = 1;
 const DC_HANDSHAKE_TIMEOUT_ERROR: u32 = 2;
 
 /// Number of threads used to make progress on the TLS handshake
-pub const DEFAULT_THREAD_COUNT: usize = 0;
+pub const DEFAULT_THREAD_COUNT: usize = 3;
 
 const BUFFER_SIZE: usize = 16 * 1024;
 

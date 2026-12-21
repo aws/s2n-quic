@@ -285,7 +285,7 @@ mod key_update {
             roots
                 .add(CertificateDer::from_pem_slice(certificates::CERT_PEM.as_bytes()).unwrap())
                 .unwrap();
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
             let mut tls = rustls::ClientConfig::builder_with_provider(provider)
                 .with_protocol_versions(&[&rustls::version::TLS13])
                 .unwrap()

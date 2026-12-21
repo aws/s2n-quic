@@ -43,7 +43,7 @@ permissions:
 
 jobs:
   env:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.implementations.outputs.matrix }}
       start-time: ${{ steps.start-time.outputs.time }}
@@ -106,12 +106,6 @@ jobs:
         with:
           key: ${{ matrix.mode }}-${{ env.RUSTFLAGS }}
 
-      - name: Pin s2n-tls
-        run: |
-          cargo update -p s2n-tls-tokio --precise 0.3.49
-          cargo update -p s2n-tls --precise 0.3.49
-          cargo update -p s2n-tls-sys --precise 0.3.49
-
       - name: Run cargo build
         run: cargo build --bin s2n-quic-qns ${{ matrix.mode == 'release' && '--release' || '' }}
 
@@ -126,7 +120,7 @@ jobs:
           path: s2n-quic-qns/
 
   interop:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     needs: [env, s2n-quic-qns]
     strategy:
       matrix: ${{ fromJson(needs.env.outputs.matrix) }}
@@ -144,10 +138,6 @@ jobs:
         with:
           name: s2n-quic-qns-release
           path: s2n-quic-qns/
-
-      - uses: docker/setup-docker-action@v5
-        with: 
-          version: version=v26.1.3
 
       - name: Setup dockerfile
         working-directory: s2n-quic-qns
@@ -182,7 +172,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: 3.7
+          python-version: "3.12"
 
       - name: Install tshark
         run: |
@@ -240,7 +230,7 @@ jobs:
                 $from
           done
 
-      - uses: aws-actions/configure-aws-credentials@v6.3.0
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
         if: github.event_name == 'push' || github.event_name == 'schedule' || github.repository == github.event.pull_request.head.repo.full_name
         with:
           role-to-assume: arn:aws:iam::024603541914:role/GitHubOIDCRole
@@ -272,7 +262,7 @@ jobs:
           ! grep -Rq 'The s2n-quic-qns application shut down unexpectedly' results
 
   interop-report:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     needs: [interop]
     steps:
       - uses: actions/checkout@v7
@@ -338,7 +328,7 @@ jobs:
             results/**/result.json > \
               web/logs/latest/result.json
 
-      - uses: aws-actions/configure-aws-credentials@v6.3.0
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
         if: github.event_name == 'push' || github.event_name == 'schedule' || github.repository == github.event.pull_request.head.repo.full_name
         with:
           role-to-assume: arn:aws:iam::024603541914:role/GitHubOIDCRole
@@ -379,7 +369,7 @@ jobs:
             web/logs/latest/result.json
 
   h3spec:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     needs: [s2n-quic-qns]
     strategy:
       matrix:
@@ -401,7 +391,7 @@ jobs:
           ./scripts/h3spec
 
   perf:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     needs: [s2n-quic-qns]
     strategy:
       matrix:
@@ -479,7 +469,7 @@ jobs:
           path: target/perf/results
 
   perf-report:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     needs: [perf]
     steps:
       - uses: actions/checkout@v7
@@ -499,7 +489,7 @@ jobs:
           cd perf-results
           tree -H "." -T "Performance Results" --noreport --charset utf-8 > index.html
 
-      - uses: aws-actions/configure-aws-credentials@v6.3.0
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
         if: github.event_name == 'push' || github.event_name == 'schedule' || github.repository == github.event.pull_request.head.repo.full_name
         with:
           role-to-assume: arn:aws:iam::024603541914:role/GitHubOIDCRole
@@ -529,7 +519,7 @@ jobs:
           url: "${{ steps.s3.outputs.URL }}"
 
   attack:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     needs: [s2n-quic-qns]
     strategy:
       matrix:
@@ -595,7 +585,7 @@ jobs:
     if: always() && needs.retry-failures.result == 'skipped'
     needs: [retry-failures, env, s2n-quic-qns, interop, interop-report, h3spec, perf, perf-report, attack]
     steps:
-      - uses: aws-actions/configure-aws-credentials@v6.3.0
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
         if: github.event_name == 'push' || github.event_name == 'schedule' || github.repository == github.event.pull_request.head.repo.full_name
         with:
           role-to-assume: arn:aws:iam::003495580562:role/GitHubOIDCRole

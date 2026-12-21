@@ -10,10 +10,11 @@ use s2n_quic_core::application::ServerName;
 #[global_allocator]
 static ALLOCATOR: checkers::Allocator = checkers::Allocator::system();
 
-#[cfg(s2n_quic_enable_pq_tls)]
-static DEFAULT_POLICY: &s2n_tls::security::Policy = &s2n_tls::security::DEFAULT_PQ;
-#[cfg(not(s2n_quic_enable_pq_tls))]
-static DEFAULT_POLICY: &s2n_tls::security::Policy = &s2n_tls::security::DEFAULT_TLS13;
+#[cfg(not(feature = "fips"))]
+use s2n_tls::security::DEFAULT_PQ as DEFAULT_POLICY;
+#[cfg(feature = "fips")]
+static DEFAULT_POLICY: std::sync::LazyLock<s2n_tls::security::Policy> =
+    std::sync::LazyLock::new(|| s2n_tls::security::Policy::from_version("default_fips").unwrap());
 
 #[non_exhaustive]
 pub struct ConnectionContext<'a> {

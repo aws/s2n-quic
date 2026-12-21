@@ -58,14 +58,14 @@ impl Subscriber for ConnectionClosedSubscriber {
         assert!(!self.connection_closed);
 
         // These assertions exist to check that we have set up the test scenario correctly.
-        if self.datagram_count == 3 {
-            // First packet in third datagram is Handshake
+        if self.datagram_count == 5 {
+            // First packet in fifth datagram is Handshake
             assert!(matches!(
                 event.packet_header,
                 s2n_quic_core::event::api::PacketHeader::Handshake { .. }
             ));
         } else {
-            // No Handshake packets before the third datagram carry Crypto
+            // No Handshake packets before the fifth datagram carry Crypto
             if matches!(
                 event.packet_header,
                 s2n_quic_core::event::api::PacketHeader::Handshake { .. }
@@ -80,10 +80,9 @@ impl Subscriber for ConnectionClosedSubscriber {
 }
 
 /// This test recreates a niche bug seen on a dc-quic connection as follows:
-/// 1. The connection's MTU is low enough that the server's certificate is fragmented across two datagrams
-///    and can't fit into the server's first datagram.
-/// 2. The client responds with two datagrams; its Handshake packet and OneRtt packet get coalesced
-///    into the second datagram.
+/// 1. The connection's MTU is low enough that the server's handshake spans multiple datagrams.
+/// 2. The client responds with three datagrams; its Handshake packet and OneRtt packet get coalesced
+///    into the third datagram.
 /// 3. The server closes the connection when given the client's certificate in the on_path_secrets application
 ///    data callback.
 /// 4. The server then continues to process the remaining OneRTT packet in the datagram, due to a bug in

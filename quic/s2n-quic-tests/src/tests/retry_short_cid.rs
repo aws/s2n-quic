@@ -261,13 +261,18 @@ fn retry_response_may_use_short_destination_connection_id() {
     })
     .unwrap();
 
-    assert_eq!(observed.retries_sent(), 1);
+    assert_eq!(observed.retries_sent(), 2);
 
-    // The client's first Initial uses its own full length connection ID, and the one it sends
-    // after the Retry uses the server's shorter one.
+    // The two Initials before Retry use the client's full length ID. Both Initials after Retry
+    // use the server's shorter one.
     assert_eq!(
         observed_dcid_lens.get(),
-        [connection::InitialId::MIN_LEN, connection::LocalId::MIN_LEN]
+        [
+            connection::InitialId::MIN_LEN,
+            connection::InitialId::MIN_LEN,
+            connection::LocalId::MIN_LEN,
+            connection::LocalId::MIN_LEN,
+        ]
     );
     assert!(!observed.dropped_invalid_dcid());
 }

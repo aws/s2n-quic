@@ -1879,16 +1879,28 @@ fn fmt_packet_header(h: &PacketHeader) -> String {
     }
 }
 
-fn fmt_frame(f: &Frame) -> String {
+fn snapshot_packet_len(len: usize) -> usize {
+    // Round to the nearest bucket (ties down). Variable-length ECDSA signatures can put
+    // otherwise identical handshake packets just above or below 80 bytes.
+    let step = usize::from(LEN_FACTOR);
+    len.saturating_sub(step / 2).next_multiple_of(step)
+}
+
+fn fmt_frame(header: &PacketHeader, f: &Frame) -> String {
+    // TLS policies and signatures change the final handshake fragments and their padding.
+    let len_factor = match header {
+        PacketHeader::Initial { number: 1, .. } | PacketHeader::Handshake { number: 1, .. } => 50,
+        _ => LEN_FACTOR,
+    };
     match f {
-        Frame::Padding { len, .. } => format!("PADDING(len={})", len.next_multiple_of(LEN_FACTOR)),
+        Frame::Padding { len, .. } => format!("PADDING(len={})", len.next_multiple_of(len_factor)),
         Frame::Ping { .. } => "PING".into(),
         Frame::Ack { .. } => "ACK".into(),
         Frame::Crypto { offset, len, .. } => format!(
             "CRYPTO(off={}, len={})",
             // Round crypto frames to avoid s2n-tls randomness from breaking snapshots.
             offset.next_multiple_of(LEN_FACTOR.into()),
-            len.next_multiple_of(LEN_FACTOR)
+            len.next_multiple_of(len_factor)
         ),
         Frame::Stream {
             id, offset, len, ..
@@ -2010,7 +2022,7 @@ impl events::Subscriber for PacketSnapshot {
         let line = format!(
             "{} > D len={}",
             fmt_time(meta.timestamp.duration_since_start()),
-            event.len.next_multiple_of(LEN_FACTOR),
+            snapshot_packet_len(event.len.into()),
         );
         self.flush_send_buffer(line);
     }
@@ -2024,7 +2036,7 @@ impl events::Subscriber for PacketSnapshot {
         self.push(format!(
             "{} < D len={}",
             fmt_time(meta.timestamp.duration_since_start()),
-            event.len.next_multiple_of(LEN_FACTOR),
+            snapshot_packet_len(event.len.into()),
         ));
     }
 
@@ -2038,7 +2050,7 @@ impl events::Subscriber for PacketSnapshot {
             "{} >   P {} len={}",
             fmt_time(meta.timestamp.duration_since_start()),
             fmt_packet_header(&event.packet_header),
-            event.packet_len.next_multiple_of(LEN_FACTOR.into()),
+            snapshot_packet_len(event.packet_len),
         );
         self.flush_packet(line);
     }
@@ -2053,7 +2065,7 @@ impl events::Subscriber for PacketSnapshot {
             "{} <   P {} len={}",
             fmt_time(meta.timestamp.duration_since_start()),
             fmt_packet_header(&event.packet_header),
-            event.packet_len.next_multiple_of(LEN_FACTOR.into()),
+            snapshot_packet_len(event.packet_len),
         ));
     }
 
@@ -2067,7 +2079,7 @@ impl events::Subscriber for PacketSnapshot {
             "{} >     F {} {}",
             fmt_time(meta.timestamp.duration_since_start()),
             fmt_packet_header(&event.packet_header),
-            fmt_frame(&event.frame),
+            fmt_frame(&event.packet_header, &event.frame),
         ));
     }
 
@@ -2081,7 +2093,7 @@ impl events::Subscriber for PacketSnapshot {
             "{} <     F {} {}",
             fmt_time(meta.timestamp.duration_since_start()),
             fmt_packet_header(&event.packet_header),
-            fmt_frame(&event.frame),
+            fmt_frame(&event.packet_header, &event.frame),
         ));
     }
 

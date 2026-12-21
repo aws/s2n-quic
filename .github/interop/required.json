@@ -523,9 +523,7 @@
     ],
     "msquic": [],
     "mvfst": [],
-    "neqo": [
-      "server"
-    ],
+    "neqo": [],
     "ngtcp2": [
       "client",
       "server"
@@ -556,16 +554,14 @@
       "server"
     ],
     "kwik": [
-      "client",
-      "server"
+      "client"
     ],
     "lsquic": [
       "client",
       "server"
     ],
     "msquic": [
-      "client",
-      "server"
+      "client"
     ],
     "mvfst": [
       "client"
@@ -579,8 +575,7 @@
       "server"
     ],
     "picoquic": [
-      "client",
-      "server"
+      "client"
     ],
     "quic-go": [
       "client",
@@ -598,9 +593,7 @@
       "client",
       "server"
     ],
-    "xquic": [
-      "server"
-    ],
+    "xquic": [],
     "go-x-net": [
       "client",
       "server"
