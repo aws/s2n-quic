@@ -71,7 +71,7 @@ impl Timestamp {
     pub fn checked_add(self, duration: Duration) -> Option<Self> {
         self.as_duration_impl()
             .checked_add(duration)
-            .map(Self::from_duration_impl)
+            .and_then(Self::try_from_duration_impl)
     }
 
     /// Tries to calculate a `Timestamp` based on the current `Timestamp` and
@@ -82,7 +82,7 @@ impl Timestamp {
     pub fn checked_sub(self, duration: Duration) -> Option<Self> {
         self.as_duration_impl()
             .checked_sub(duration)
-            .map(Self::from_duration_impl)
+            .and_then(Self::try_from_duration_impl)
     }
 
     /// Returns the `Duration` which elapsed since an earlier `Timestamp`.
@@ -105,14 +105,23 @@ impl Timestamp {
     }
 
     /// Creates a `Timestamp` from a `Duration` since the time source's epoch.
+    ///
+    /// Durations beyond the representable range saturate to the maximum `Timestamp`.
     #[inline]
     fn from_duration_impl(duration: Duration) -> Self {
-        // 2^64 microseconds is ~580,000 years so casting from a u128 should be ok
-        debug_assert!(duration.as_micros() <= u64::MAX.into());
-        let micros = duration.as_micros() as u64;
+        // Durations can be peer-controlled (e.g. max_idle_timeout), so saturate
+        // instead of truncating, which would wrap the timestamp into the past.
+        Self::try_from_duration_impl(duration).unwrap_or(Self(NonZeroU64::MAX))
+    }
+
+    /// Creates a `Timestamp` from a `Duration` since the time source's epoch,
+    /// returning `None` if it is not representable.
+    #[inline]
+    fn try_from_duration_impl(duration: Duration) -> Option<Self> {
+        let micros = u64::try_from(duration.as_micros()).ok()?;
         // if the value is 0 then round up to 1us after the epoch
         let micros = NonZeroU64::new(micros).unwrap_or(ONE_MICROSECOND);
-        Self(micros)
+        Some(Self(micros))
     }
 
     /// Converts the `Timestamp` into the `Duration` since the time source's epoch.
