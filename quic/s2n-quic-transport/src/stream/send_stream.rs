@@ -453,6 +453,10 @@ pub struct SendStream {
     /// If the second value in the tuple is set to true, the stream should be flushed before waking
     /// the waiter.
     pub(super) write_waiter: Option<(Waker, bool)>,
+    /// The handle of a task that is waiting for the stream to stop sending
+    pub(super) stopped_waiter: Option<Waker>,
+    /// Whether the stream was reset because the peer sent a `STOP_SENDING` frame
+    stopped_by_peer: bool,
     /// Whether the final state had already been observed by the application
     final_state_observed: bool,
     /// Marks the stream as detached from the application
@@ -483,6 +487,8 @@ impl SendStream {
             data_sender,
             reset_sync: OnceSync::new(),
             write_waiter: None,
+            stopped_waiter: None,
+            stopped_by_peer: false,
             final_state_observed: is_closed,
             detached: is_closed,
         };
@@ -569,6 +575,8 @@ impl SendStream {
 
         if self.init_reset(ResetSource::StopSendingFrame, error) == InitResetResult::ResetInitiated
         {
+            self.stopped_by_peer = true;
+
             // Return the waker to wake up potential users of the stream.
             // If the Stream got reset, then blocked writers need to get woken up.
             self.wake(events);
@@ -713,6 +721,12 @@ impl SendStream {
     /// If there is not a registered waker and the stream is in a terminal state,
     /// the stream will be finalized.
     fn wake(&mut self, events: &mut StreamEvents) {
+        if self.is_stopped() {
+            if let Some(waker) = self.stopped_waiter.take() {
+                events.store_stopped_waker(waker);
+            }
+        }
+
         if let Some((waker, _should_flush)) = self.write_waiter.take() {
             events.store_write_waker(waker);
             return;
@@ -796,6 +810,10 @@ impl SendStream {
             }
 
             return Ok(response);
+        }
+
+        if request.stopped {
+            return self.poll_stopped(context, response);
         }
 
         // Do some state checks here. Only write data when the client is still
@@ -903,9 +921,60 @@ impl SendStream {
         Ok(response)
     }
 
+    /// Handles a [`ops::tx::Request::stopped`] request
+    fn poll_stopped(
+        &mut self,
+        context: Option<&Context>,
+        mut response: ops::tx::Response,
+    ) -> Result<ops::tx::Response, StreamError> {
+        match self.state {
+            SendStreamState::ResetSent(error) | SendStreamState::ResetAcknowledged(error) => {
+                // The reset is now known to have been read by the application.
+                self.final_state_observed = true;
+                self.stopped_waiter = None;
+
+                if !self.stopped_by_peer {
+                    return Err(error);
+                }
+
+                response.status = ops::Status::Reset(error);
+            }
+            SendStreamState::Sending => match self.data_sender.state() {
+                data_sender::State::Finished => {
+                    self.final_state_observed = true;
+                    self.stopped_waiter = None;
+                    response.status = ops::Status::Finished;
+                }
+                state => {
+                    if matches!(state, data_sender::State::Finishing(_)) {
+                        response.status = ops::Status::Finishing;
+                    }
+
+                    if let Some(context) = context {
+                        self.stopped_waiter = Some(context.waker().clone());
+                        response.will_wake = true;
+                    }
+                }
+            },
+        }
+
+        Ok(response)
+    }
+
+    /// Returns true if the stream can no longer send data
+    fn is_stopped(&self) -> bool {
+        match self.state {
+            SendStreamState::ResetSent(_) | SendStreamState::ResetAcknowledged(_) => true,
+            SendStreamState::Sending => {
+                matches!(self.data_sender.state(), data_sender::State::Finished)
+            }
+        }
+    }
+
     fn detach(&mut self) {
         self.detached = true;
         self.write_waiter = None;
+        self.stopped_waiter = None;
 
         match &self.state {
             // if the RESET_STREAM frame has been ACKed then we can finalize the stream
