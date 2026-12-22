@@ -177,6 +177,49 @@ pub fn configure_mtu_disc(tx_socket: &Socket) -> bool {
     success
 }
 
+/// Sets the socket's TOS/traffic class to `dscp << 2`, for the packets sent without their own
+///
+/// An IPv6 socket sets the IPv4 TOS as well where the platform allows it, since IPv4-mapped
+/// traffic may take its TOS from it.
+pub fn configure_dscp(tx_socket: &Socket, dscp: u8) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let tos: libc::c_int = (dscp as libc::c_int) << 2;
+        let set = |level, ty| {
+            libc!(setsockopt(
+                tx_socket.as_raw_fd(),
+                level,
+                ty,
+                &tos as *const _ as _,
+                core::mem::size_of_val(&tos) as _,
+            ))
+            .map(|_| ())
+        };
+
+        let v4 = crate::features::tos_v4::LEVEL.zip(crate::features::tos_v4::TYPE);
+        let v6 = crate::features::tos_v6::LEVEL.zip(crate::features::tos_v6::TYPE);
+
+        match (tx_socket.local_addr()?.domain(), v4, v6) {
+            (Domain::IPV4, Some((level, ty)), _) => return set(level, ty),
+            (Domain::IPV6, v4, Some((level, ty))) => {
+                set(level, ty)?;
+                if let Some((level, ty)) = v4 {
+                    let _ = set(level, ty);
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+
+    let _ = (tx_socket, dscp);
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "DSCP marking is not supported on this platform",
+    ))
+}
+
 /// Configures the socket to return TOS/ECN information as part of the ancillary data
 pub fn configure_tos(rx_socket: &Socket) -> bool {
     let mut success = false;
