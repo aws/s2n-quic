@@ -333,6 +333,36 @@ impl<S: StreamTrait> StreamManagerState<S> {
         Ok(())
     }
 
+    /// Returns a `STREAM_STATE_ERROR` if the Stream is send-only
+    fn ensure_has_receive(
+        &self,
+        stream_id: StreamId,
+        reason: &'static str,
+    ) -> Result<(), transport::Error> {
+        if stream_id.stream_type().is_unidirectional()
+            && stream_id.initiator() == self.local_endpoint_type
+        {
+            return Err(transport::Error::STREAM_STATE_ERROR.with_reason(reason));
+        }
+
+        Ok(())
+    }
+
+    /// Returns a `STREAM_STATE_ERROR` if the Stream is receive-only
+    fn ensure_has_send(
+        &self,
+        stream_id: StreamId,
+        reason: &'static str,
+    ) -> Result<(), transport::Error> {
+        if stream_id.stream_type().is_unidirectional()
+            && stream_id.initiator() != self.local_endpoint_type
+        {
+            return Err(transport::Error::STREAM_STATE_ERROR.with_reason(reason));
+        }
+
+        Ok(())
+    }
+
     fn poll_open_local_stream(
         &mut self,
         stream_type: StreamType,
@@ -473,12 +503,14 @@ impl<S: 'static + StreamTrait> AbstractStreamManager<S> {
 
     /// This method encapsulates all common actions for handling incoming frames
     /// which target a specific `Stream`.
-    /// It will open unopened Streams, lookup the required `Stream`,
-    /// and then call the provided function on the Stream.
+    /// It will open unopened Streams, return the error in `direction` if there
+    /// is one, lookup the required `Stream`, and then call the provided function
+    /// on the Stream.
     /// If this leads to a connection error it will reset all internal connections.
     fn handle_stream_frame<F>(
         &mut self,
         stream_id: StreamId,
+        direction: Result<(), transport::Error>,
         mut func: F,
     ) -> Result<(), transport::Error>
     where
@@ -491,6 +523,9 @@ impl<S: 'static + StreamTrait> AbstractStreamManager<S> {
             self.inner.reset_streams_on_error(|state| {
                 // Open streams if necessary
                 state.open_stream_if_necessary(stream_id)?;
+                // This needs to be independent of the Stream lookup, since a
+                // finished Stream might already have been removed.
+                direction?;
                 // Apply the provided function on the Stream.
                 // If the Stream does not exist it is no error.
                 state
@@ -893,7 +928,17 @@ impl<S: 'static + StreamTrait> stream::Manager for AbstractStreamManager<S> {
 
     fn on_data(&mut self, frame: &StreamRef) -> Result<(), transport::Error> {
         let stream_id = StreamId::from_varint(frame.stream_id);
-        self.handle_stream_frame(stream_id, |stream, events| stream.on_data(frame, events))
+        //= https://www.rfc-editor.org/rfc/rfc9000#section-19.8
+        //# An endpoint MUST terminate the connection with error
+        //# STREAM_STATE_ERROR if it receives a STREAM frame for a locally
+        //# initiated stream that has not yet been created, or for a send-only
+        //# stream.
+        let direction = self
+            .inner
+            .ensure_has_receive(stream_id, "STREAM sent on send-only stream");
+        self.handle_stream_frame(stream_id, direction, |stream, events| {
+            stream.on_data(frame, events)
+        })
     }
 
     fn on_data_blocked(&mut self, _frame: DataBlocked) -> Result<(), transport::Error> {
@@ -905,26 +950,54 @@ impl<S: 'static + StreamTrait> stream::Manager for AbstractStreamManager<S> {
         frame: &StreamDataBlocked,
     ) -> Result<(), transport::Error> {
         let stream_id = StreamId::from_varint(frame.stream_id);
-        self.handle_stream_frame(stream_id, |stream, events| {
+        //= https://www.rfc-editor.org/rfc/rfc9000#section-19.13
+        //# An endpoint that receives a STREAM_DATA_BLOCKED frame for a send-only
+        //# stream MUST terminate the connection with error STREAM_STATE_ERROR.
+        let direction = self
+            .inner
+            .ensure_has_receive(stream_id, "STREAM_DATA_BLOCKED sent on send-only stream");
+        self.handle_stream_frame(stream_id, direction, |stream, events| {
             stream.on_stream_data_blocked(frame, events)
         })
     }
 
     fn on_reset_stream(&mut self, frame: &ResetStream) -> Result<(), transport::Error> {
         let stream_id = StreamId::from_varint(frame.stream_id);
-        self.handle_stream_frame(stream_id, |stream, events| stream.on_reset(frame, events))
+        //= https://www.rfc-editor.org/rfc/rfc9000#section-19.4
+        //# An endpoint that receives a RESET_STREAM frame for a send-only stream
+        //# MUST terminate the connection with error STREAM_STATE_ERROR.
+        let direction = self
+            .inner
+            .ensure_has_receive(stream_id, "RESET_STREAM sent on send-only stream");
+        self.handle_stream_frame(stream_id, direction, |stream, events| {
+            stream.on_reset(frame, events)
+        })
     }
 
     fn on_max_stream_data(&mut self, frame: &MaxStreamData) -> Result<(), transport::Error> {
         let stream_id = StreamId::from_varint(frame.stream_id);
-        self.handle_stream_frame(stream_id, |stream, events| {
+        //= https://www.rfc-editor.org/rfc/rfc9000#section-19.10
+        //# An endpoint that
+        //# receives a MAX_STREAM_DATA frame for a receive-only stream MUST
+        //# terminate the connection with error STREAM_STATE_ERROR.
+        let direction = self
+            .inner
+            .ensure_has_send(stream_id, "MAX_STREAM_DATA sent on receive-only stream");
+        self.handle_stream_frame(stream_id, direction, |stream, events| {
             stream.on_max_stream_data(frame, events)
         })
     }
 
     fn on_stop_sending(&mut self, frame: &StopSending) -> Result<(), transport::Error> {
         let stream_id = StreamId::from_varint(frame.stream_id);
-        self.handle_stream_frame(stream_id, |stream, events| {
+        //= https://www.rfc-editor.org/rfc/rfc9000#section-19.5
+        //# An
+        //# endpoint that receives a STOP_SENDING frame for a receive-only stream
+        //# MUST terminate the connection with error STREAM_STATE_ERROR.
+        let direction = self
+            .inner
+            .ensure_has_send(stream_id, "STOP_SENDING sent on receive-only stream");
+        self.handle_stream_frame(stream_id, direction, |stream, events| {
             stream.on_stop_sending(frame, events)
         })
     }
