@@ -13,8 +13,9 @@ use s2n_quic::{
 use std::{
     net::SocketAddr,
     sync::{Arc, OnceLock, Weak},
+    thread::JoinHandle,
 };
-use tokio::runtime::Runtime;
+use tokio::runtime::Handle;
 use tokio_util::sync::DropGuard;
 
 mod builder;
@@ -25,36 +26,72 @@ pub use builder::Builder;
 #[derive(Clone)]
 pub struct Provider {
     state: Arc<State>,
+    _shutdown: Arc<Shutdown>,
+}
+
+/// Stops the hs-client thread once the last [`Provider`] handle is dropped, and waits for it to
+/// drop the runtime.
+///
+/// Tasks spawned on the runtime may hold `Arc<State>`, so `State` can outlive every `Provider` and
+/// is not the right place for this. Without the join, the thread keeps driving in-flight
+/// handshakes after its owner is gone, including during process exit. A handshake that makes
+/// its first `RAND_bytes` call after AWS-LC's exit destructor has freed the global seed DRBG
+/// aborts the process.
+struct Shutdown {
+    guard: Option<DropGuard>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Shutdown {
+    fn drop(&mut self) {
+        // Cancelling makes `block_on` return, after which the thread drops the runtime and with
+        // it every task that is still spawned on it.
+        drop(self.guard.take());
+
+        if let Some(thread) = self.thread.take() {
+            // A thread cannot join itself. Cancellation still stops that thread.
+            if thread.thread().id() != std::thread::current().id() {
+                let _ = thread.join();
+            }
+        }
+    }
 }
 
 struct State {
     // This is always present in production, but for testing purposes we sometimes run within the
     // deterministic simulation framework. In that case there's no runtime for us to push work
     // into.
-    runtime: Option<(Arc<Runtime>, DropGuard)>,
+    //
+    // Only the hs-client thread owns the runtime, so once that thread starts the runtime is dropped
+    // there, outside any runtime context, whichever thread drops the last `State`. Spawning
+    // through the handle after that returns a cancelled `JoinHandle`.
+    runtime: Option<Handle>,
     map: secret::Map,
     client: io::Client,
     local_addr: SocketAddr,
     _local_endpoint: LocalEndpoint,
 }
 
-fn make_runtime() -> std::io::Result<(Arc<Runtime>, DropGuard)> {
-    let runtime = Arc::new(
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?,
-    );
+fn make_runtime() -> std::io::Result<(Handle, Shutdown)> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let handle = runtime.handle().clone();
 
     let token = tokio_util::sync::CancellationToken::new();
     let cancelled = token.clone().cancelled_owned();
-    let rt = runtime.clone();
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name(String::from("hs-client"))
         .spawn(move || {
-            rt.block_on(cancelled);
+            runtime.block_on(cancelled);
+            drop(runtime);
         })?;
 
-    Ok((runtime, token.drop_guard()))
+    let shutdown = Shutdown {
+        guard: Some(token.drop_guard()),
+        thread: Some(thread),
+    };
+    Ok((handle, shutdown))
 }
 
 impl State {
@@ -69,9 +106,9 @@ impl State {
         tls_materials_provider: Provider,
         subscriber: Subscriber,
         mut builder: Builder<Event>,
-    ) -> io::Result<Self> {
+    ) -> io::Result<(Self, Shutdown)> {
         builder.local_endpoint = Some(local_endpoint.id());
-        let (runtime, rt_guard) = make_runtime()?;
+        let (runtime, shutdown) = make_runtime()?;
         let guard = runtime.enter();
         let client = io::Client::bind::<Provider, Subscriber, Event>(
             addr,
@@ -82,13 +119,14 @@ impl State {
         )?;
         drop(guard);
 
-        Ok(Self {
+        let state = Self {
             map,
-            runtime: Some((runtime, rt_guard)),
+            runtime: Some(runtime),
             local_addr: client.local_addr()?,
             client,
             _local_endpoint: local_endpoint,
-        })
+        };
+        Ok((state, shutdown))
     }
 }
 
@@ -118,7 +156,7 @@ impl Provider {
             let state_cell = state_cell.clone();
             Arc::new(move |peer, reason| {
                 let state = state_cell.get()?.upgrade()?;
-                let runtime = state.runtime.as_ref().map(|v| &v.0)?;
+                let runtime = state.runtime.as_ref()?;
                 let client = state.client.clone();
                 let server_name = server_name.clone();
                 Some(runtime.spawn(async move {
@@ -131,7 +169,7 @@ impl Provider {
             })
         });
 
-        let state = State::new_runtime(
+        let (state, shutdown) = State::new_runtime(
             addr,
             map,
             local_endpoint,
@@ -142,7 +180,10 @@ impl Provider {
         let state = Arc::new(state);
         let _ = state_cell.set(Arc::downgrade(&state));
 
-        Ok(Self { state })
+        Ok(Self {
+            state,
+            _shutdown: Arc::new(shutdown),
+        })
     }
 
     /// Handshake asynchronously with a peer.
@@ -179,7 +220,7 @@ impl Provider {
         }
 
         let state = self.state.clone();
-        let kind = if let Some((runtime, _)) = self.state.runtime.as_ref() {
+        let kind = if let Some(runtime) = self.state.runtime.as_ref() {
             runtime
                 .spawn(async move {
                     state
@@ -223,7 +264,7 @@ impl Provider {
         }
 
         let client = self.state.client.clone();
-        if let Some((runtime, _)) = self.state.runtime.as_ref() {
+        if let Some(runtime) = self.state.runtime.as_ref() {
             // Drop the JoinHandle -- we're not actually going to block on the join handle's
             // result. The future will keep running in the background.
             runtime.spawn(async move {
@@ -267,7 +308,10 @@ impl Provider {
             .state
             .client
             .connect(peer, HandshakeReason::User, server_name);
-        let kind = if let Some((runtime, _)) = self.state.runtime.as_ref() {
+        let kind = if let Some(runtime) = self.state.runtime.as_ref() {
+            // `Handle::block_on` does not drive the IO and timer drivers of a current-thread
+            // runtime. The hs-client thread does, inside `Runtime::block_on`, for as long as this
+            // `Provider` exists.
             runtime.block_on(fut)?
         } else {
             panic!("blocking_handshake_with not supported with deterministic testing");
@@ -288,7 +332,7 @@ impl Provider {
         server_name: Name,
     ) -> std::io::Result<secret::map::Peer> {
         let state = self.state.clone();
-        if let Some((runtime, _)) = self.state.runtime.as_ref() {
+        if let Some(runtime) = self.state.runtime.as_ref() {
             runtime
                 .spawn(async move {
                     state
@@ -323,5 +367,76 @@ impl Provider {
 
     pub fn map(&self) -> &secret::Map {
         &self.state.map
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        path::secret::stateless_reset::Signer,
+        testing::{NoopSubscriber, TestTlsProvider},
+    };
+    use s2n_quic_core::time::StdClock;
+    use std::{net::UdpSocket, time::Duration};
+
+    fn map() -> secret::Map {
+        secret::Map::new(
+            Signer::new(b"default"),
+            50_000,
+            false,
+            StdClock::default(),
+            NoopSubscriber,
+        )
+    }
+
+    fn start(addr: SocketAddr) -> Provider {
+        Provider::builder()
+            .start(
+                addr,
+                map(),
+                TestTlsProvider {},
+                NoopSubscriber,
+                Name::from_static("localhost"),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn drop_releases_address() {
+        let mut addr = "127.0.0.1:0".parse().unwrap();
+        for _ in 0..20 {
+            let client = start(addr);
+            addr = client.local_addr().unwrap();
+            let clone = client.clone();
+            drop(client);
+            assert_eq!(
+                UdpSocket::bind(addr).unwrap_err().kind(),
+                std::io::ErrorKind::AddrInUse,
+            );
+            // The last drop joins the hs-client thread, which drops the runtime and the socket.
+            drop(clone);
+            drop(UdpSocket::bind(addr).unwrap());
+        }
+    }
+
+    // A handshake future dropped by the caller leaves its task on the runtime, holding the state.
+    // Dropping the last `Provider` must still drop the runtime and that task, and must not panic
+    // inside a Tokio runtime.
+    #[tokio::test]
+    async fn drop_with_abandoned_handshake_releases_address() {
+        // A peer that never answers, so the handshake stays in flight.
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let client = start("127.0.0.1:0".parse().unwrap());
+        let addr = client.local_addr().unwrap();
+
+        let handshake =
+            client.handshake_with(peer.local_addr().unwrap(), Name::from_static("localhost"));
+        assert!(tokio::time::timeout(Duration::from_millis(100), handshake)
+            .await
+            .is_err());
+
+        drop(client);
+        drop(UdpSocket::bind(addr).unwrap());
     }
 }
