@@ -310,7 +310,7 @@ impl RttEstimator {
         //= https://www.rfc-editor.org/rfc/rfc9002#section-5.3
         //# *  MUST NOT subtract the acknowledgement delay from the RTT sample if
         //#    the resulting value is smaller than the min_rtt.
-        if self.min_rtt + ack_delay < self.latest_rtt {
+        if self.min_rtt + ack_delay <= self.latest_rtt {
             adjusted_rtt -= ack_delay;
         } else if !is_handshake_confirmed {
             //= https://www.rfc-editor.org/rfc/rfc9002#section-5.3
