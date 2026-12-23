@@ -89,9 +89,8 @@ impl Timestamp {
     /// If `earlier` is more recent, the method returns a `Duration` of 0.
     #[inline]
     pub fn saturating_duration_since(self, earlier: Self) -> Duration {
-        self.checked_sub(earlier.as_duration_impl())
-            .map(Self::as_duration_impl)
-            .unwrap_or_default()
+        self.as_duration_impl()
+            .saturating_sub(earlier.as_duration_impl())
     }
 
     /// Creates a `Timestamp` from a `Duration` since the time source's epoch.
@@ -243,6 +242,12 @@ mod tests {
             Duration::from_millis(0),
             initial.saturating_duration_since(higher)
         );
+    }
+
+    #[test]
+    fn saturating_duration_since_self_is_zero() {
+        let ts = Timestamp::from_duration_impl(Duration::from_millis(100));
+        assert_eq!(Duration::ZERO, ts.saturating_duration_since(ts));
     }
 
     #[test]

@@ -1157,7 +1157,10 @@ fn dc_complete_mtu_configuration_matrix_with_receive_batching() -> Result<()> {
             client_mtu: CURRENT,
             server_mtu: LEGACY,
             spaced: PathExpectations {
-                constrained: [expected!(6 / 7, 31 / 32), expected!(45 / 45, 48 / 48)],
+                // These ML-KEM cases complete via jittered PTOs. The jitter is drawn modulo a
+                // range derived from the RTT estimate, so a 1µs change in an RTT sample can move
+                // completion by several RTTs in either direction.
+                constrained: [expected!(6 / 7, 36 / 37), expected!(45 / 45, 43 / 44)],
                 jumbo: [expected!(5 / 6, 5 / 6), expected!(31 / 31, 8 / 8)],
             },
             unspaced: PathExpectations {
