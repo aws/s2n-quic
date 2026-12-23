@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use s2n_quic::{
-    Client,
     client::Connect,
     provider::tls::{
         default,
         offload::{Executor, OffloadBuilder},
     },
+    Client,
 };
 use std::{error::Error, net::SocketAddr};
 
