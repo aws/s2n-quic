@@ -32,6 +32,7 @@ mod connection_migration;
 mod deduplicate;
 mod endpoint_limits;
 mod exporter;
+mod frame_encoding_error;
 mod handshake_cid_rotation;
 mod initial_rtt;
 mod interceptor;
