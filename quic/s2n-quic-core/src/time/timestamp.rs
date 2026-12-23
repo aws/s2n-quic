@@ -264,4 +264,22 @@ mod tests {
         let initial = Timestamp::from_duration_impl(Duration::from_micros(1u64 << 63));
         timestamp_math(initial);
     }
+
+    /// A peer can advertise max_idle_timeout = VarInt::MAX ms; when the local
+    /// idle timeout is disabled that value is adopted and added to `now`.
+    #[test]
+    fn add_huge_idle_timeout_does_not_wrap() {
+        use crate::{transport::parameters::MaxIdleTimeout, varint::VarInt};
+
+        let mut local = MaxIdleTimeout::try_from(VarInt::from_u8(0)).unwrap();
+        let peer = MaxIdleTimeout::try_from(VarInt::MAX).unwrap();
+        local.load_peer(&peer);
+        let d = local.as_duration().unwrap();
+
+        let now = Timestamp::from_duration_impl(Duration::from_secs(1000));
+        assert_eq!(now.checked_add(d), None);
+        let expiry = now + d;
+        assert!(expiry > now, "now + d wrapped into the past");
+        assert!(!expiry.has_elapsed(now));
+    }
 }
