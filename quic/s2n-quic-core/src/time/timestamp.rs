@@ -71,7 +71,7 @@ impl Timestamp {
     pub fn checked_add(self, duration: Duration) -> Option<Self> {
         self.as_duration_impl()
             .checked_add(duration)
-            .map(Self::from_duration_impl)
+            .and_then(Self::try_from_duration_impl)
     }
 
     /// Tries to calculate a `Timestamp` based on the current `Timestamp` and
@@ -82,7 +82,7 @@ impl Timestamp {
     pub fn checked_sub(self, duration: Duration) -> Option<Self> {
         self.as_duration_impl()
             .checked_sub(duration)
-            .map(Self::from_duration_impl)
+            .and_then(Self::try_from_duration_impl)
     }
 
     /// Returns the `Duration` which elapsed since an earlier `Timestamp`.
@@ -105,14 +105,23 @@ impl Timestamp {
     }
 
     /// Creates a `Timestamp` from a `Duration` since the time source's epoch.
+    ///
+    /// Durations beyond the representable range saturate to the maximum `Timestamp`.
     #[inline]
     fn from_duration_impl(duration: Duration) -> Self {
-        // 2^64 microseconds is ~580,000 years so casting from a u128 should be ok
-        debug_assert!(duration.as_micros() <= u64::MAX.into());
-        let micros = duration.as_micros() as u64;
+        // Durations can be peer-controlled (e.g. max_idle_timeout), so saturate
+        // instead of truncating, which would wrap the timestamp into the past.
+        Self::try_from_duration_impl(duration).unwrap_or(Self(NonZeroU64::MAX))
+    }
+
+    /// Creates a `Timestamp` from a `Duration` since the time source's epoch,
+    /// returning `None` if it is not representable.
+    #[inline]
+    fn try_from_duration_impl(duration: Duration) -> Option<Self> {
+        let micros = u64::try_from(duration.as_micros()).ok()?;
         // if the value is 0 then round up to 1us after the epoch
         let micros = NonZeroU64::new(micros).unwrap_or(ONE_MICROSECOND);
-        Self(micros)
+        Some(Self(micros))
     }
 
     /// Converts the `Timestamp` into the `Duration` since the time source's epoch.
@@ -254,5 +263,23 @@ mod tests {
         // Start at a high initial timestamp to let the overflow check work
         let initial = Timestamp::from_duration_impl(Duration::from_micros(1u64 << 63));
         timestamp_math(initial);
+    }
+
+    /// A peer can advertise max_idle_timeout = VarInt::MAX ms; when the local
+    /// idle timeout is disabled that value is adopted and added to `now`.
+    #[test]
+    fn add_huge_idle_timeout_does_not_wrap() {
+        use crate::{transport::parameters::MaxIdleTimeout, varint::VarInt};
+
+        let mut local = MaxIdleTimeout::try_from(VarInt::from_u8(0)).unwrap();
+        let peer = MaxIdleTimeout::try_from(VarInt::MAX).unwrap();
+        local.load_peer(&peer);
+        let d = local.as_duration().unwrap();
+
+        let now = Timestamp::from_duration_impl(Duration::from_secs(1000));
+        assert_eq!(now.checked_add(d), None);
+        let expiry = now + d;
+        assert!(expiry > now, "now + d wrapped into the past");
+        assert!(!expiry.has_elapsed(now));
     }
 }
