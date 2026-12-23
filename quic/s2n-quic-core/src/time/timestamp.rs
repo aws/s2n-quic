@@ -246,6 +246,12 @@ mod tests {
     }
 
     #[test]
+    fn saturating_duration_since_self_is_zero() {
+        let ts = Timestamp::from_duration_impl(Duration::from_millis(100));
+        assert_eq!(Duration::ZERO, ts.saturating_duration_since(ts));
+    }
+
+    #[test]
     fn timestamp_math_test() {
         // Start at a high initial timestamp to let the overflow check work
         let initial = Timestamp::from_duration_impl(Duration::from_micros(1));
