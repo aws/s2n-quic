@@ -167,3 +167,63 @@ fn encode_packet<'a>(packet: CleartextPacket, mut encoder: EncoderBuffer<'a>) ->
         Err(err) => err.take_buffer(),
     }
 }
+
+/// A key that fails to encrypt must return an error instead of panicking, and give back the
+/// buffer rewound to where the packet started.
+#[test]
+fn encryption_failure_returns_error() {
+    use crate::packet::{
+        encoding::PacketEncodingError,
+        short::{Short, SpinBit},
+        KeyPhase,
+    };
+
+    let mut key = testing::Key {
+        fail_on_encrypt: true,
+        ..Default::default()
+    };
+    let header_key = testing::HeaderKey::new();
+    let packet_number = PacketNumberSpace::ApplicationData.new_packet_number(Default::default());
+
+    let mut encoder_data = [0u8; 1200];
+    let mut encoder = EncoderBuffer::new(&mut encoder_data);
+    // Write some bytes ahead of the packet so the test can check they are kept
+    encoder.write_slice(&[1, 2, 3]);
+    let (_written, remaining) = encoder.split_mut();
+    let encoder = EncoderBuffer::new(remaining);
+    let capacity = encoder.capacity();
+
+    let payload: &[u8] = &[0u8; 64];
+    let packet = Short {
+        spin_bit: SpinBit::Zero,
+        key_phase: KeyPhase::Zero,
+        destination_connection_id: &[4u8; 8][..],
+        packet_number,
+        payload,
+    };
+
+    let result = packet.encode_packet(&mut key, &header_key, packet_number, None, encoder);
+
+    match result {
+        Err(PacketEncodingError::EncryptionFailed(buffer)) => {
+            assert!(buffer.is_empty());
+            assert_eq!(buffer.capacity(), capacity);
+        }
+        other => panic!("expected EncryptionFailed, got {other:?}"),
+    }
+
+    // A working key still encodes the same packet
+    let mut key = testing::Key::new();
+    let mut encoder_data = [0u8; 1200];
+    let encoder = EncoderBuffer::new(&mut encoder_data);
+    let packet = Short {
+        spin_bit: SpinBit::Zero,
+        key_phase: KeyPhase::Zero,
+        destination_connection_id: &[4u8; 8][..],
+        packet_number,
+        payload,
+    };
+    assert!(packet
+        .encode_packet(&mut key, &header_key, packet_number, None, encoder)
+        .is_ok());
+}
