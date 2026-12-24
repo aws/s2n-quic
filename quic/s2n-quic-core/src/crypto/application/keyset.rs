@@ -312,7 +312,14 @@ impl<K: OneRttKey> KeySet<K> {
     }
 
     /// This is the KeyPhase that should be used to encrypt a given packet.
-    pub fn encryption_phase(&self) -> KeyPhase {
+    pub fn encryption_phase(&self, is_handshake_confirmed: bool) -> KeyPhase {
+        //= https://www.rfc-editor.org/rfc/rfc9001#section-6.1
+        //# An endpoint MUST NOT initiate a key update prior to having confirmed
+        //# the handshake (Section 4.1.2).
+        if !is_handshake_confirmed {
+            return self.key_phase();
+        }
+
         //= https://www.rfc-editor.org/rfc/rfc9001#section-6.6
         //# Endpoints MUST initiate a key update
         //# before sending more protected packets than the confidentiality limit
@@ -327,6 +334,7 @@ impl<K: OneRttKey> KeySet<K> {
     pub fn encrypt_packet<'a, F>(
         &mut self,
         buffer: EncoderBuffer<'a>,
+        is_handshake_confirmed: bool,
         f: F,
     ) -> Result<(ProtectedPayload<'a>, EncoderBuffer<'a>), PacketEncodingError<'a>>
     where
@@ -337,7 +345,7 @@ impl<K: OneRttKey> KeySet<K> {
         )
             -> Result<(ProtectedPayload<'a>, EncoderBuffer<'a>), PacketEncodingError<'a>>,
     {
-        let phase = self.encryption_phase();
+        let phase = self.encryption_phase(is_handshake_confirmed);
         if self.crypto[phase].expired() {
             //= https://www.rfc-editor.org/rfc/rfc9001#section-6.6
             //# If the total number of encrypted packets with the same key
@@ -595,7 +603,7 @@ mod tests {
 
         assert_eq!(keyset.active_key().encrypted_packets(), 0);
         assert!(keyset
-            .encrypt_packet(buffer, |buffer, _key, _phase| {
+            .encrypt_packet(buffer, true, |buffer, _key, _phase| {
                 let payload = ProtectedPayload::new(0, &mut decoder_bytes);
 
                 Ok((payload, buffer))
@@ -621,7 +629,7 @@ mod tests {
         assert_eq!(keyset.active_key().encrypted_packets(), 0);
         assert!(!keyset.active_key().needs_update(&keyset.limits));
         assert!(keyset
-            .encrypt_packet(buffer, |buffer, _key, _phase| {
+            .encrypt_packet(buffer, true, |buffer, _key, _phase| {
                 let payload = ProtectedPayload::new(0, &mut decoder_bytes);
 
                 Ok((payload, buffer))
@@ -635,7 +643,7 @@ mod tests {
         //# for the selected AEAD permits.
 
         // Subsequent encryptions should be in the next phase and our key should need an update.
-        assert_eq!(keyset.encryption_phase(), KeyPhase::One);
+        assert_eq!(keyset.encryption_phase(true), KeyPhase::One);
         assert!(keyset.active_key().needs_update(&keyset.limits));
     }
 
@@ -661,7 +669,7 @@ mod tests {
             let buffer = EncoderBuffer::new(&mut encoder_bytes);
             let mut decoder_bytes = [0; 512];
             assert!(keyset
-                .encrypt_packet(buffer, |buffer, _key, _phase| {
+                .encrypt_packet(buffer, true, |buffer, _key, _phase| {
                     let payload = ProtectedPayload::new(0, &mut decoder_bytes);
 
                     Ok((payload, buffer))
@@ -685,13 +693,86 @@ mod tests {
         let buffer = EncoderBuffer::new(&mut encoder_bytes);
         let mut decoder_bytes = [0; 512];
         assert!(matches!(
-            keyset.encrypt_packet(buffer, |buffer, _key, _phase| {
+            keyset.encrypt_packet(buffer, true, |buffer, _key, _phase| {
                 let payload = ProtectedPayload::new(0, &mut decoder_bytes);
 
                 Ok((payload, buffer))
             }),
             Err(PacketEncodingError::AeadLimitReached(_))
         ));
+    }
+
+    //= https://www.rfc-editor.org/rfc/rfc9001#section-6.1
+    //= type=test
+    //# An endpoint MUST NOT initiate a key update prior to having confirmed
+    //# the handshake (Section 4.1.2).
+    #[test]
+    fn test_no_key_update_before_handshake_confirmed() {
+        let limit = 10_000;
+        let key = TestKey {
+            confidentiality_limit: limit,
+            ..Default::default()
+        };
+        let mut keyset = KeySet::new(key, Default::default());
+        let mut encoder_bytes = [0; 512];
+
+        // The first encryption puts us into the KEY_UPDATE_WINDOW, but the active key has to be
+        // used up to its limit while the handshake is not confirmed.
+        for _ in 0..limit {
+            let buffer = EncoderBuffer::new(&mut encoder_bytes);
+            let mut decoder_bytes = [0; 512];
+            assert!(keyset
+                .encrypt_packet(buffer, false, |buffer, _key, phase| {
+                    assert_eq!(phase, KeyPhase::Zero);
+                    let payload = ProtectedPayload::new(0, &mut decoder_bytes);
+
+                    Ok((payload, buffer))
+                })
+                .is_ok());
+        }
+        assert!(keyset.active_key().needs_update(&keyset.limits));
+
+        // The active key is expired and a key update is still not possible
+        let buffer = EncoderBuffer::new(&mut encoder_bytes);
+        assert!(matches!(
+            keyset.encrypt_packet(buffer, false, |_buffer, _key, _phase| {
+                panic!("an expired key should not be used")
+            }),
+            Err(PacketEncodingError::AeadLimitReached(_))
+        ));
+
+        // Confirming the handshake allows the key update to be initiated
+        let buffer = EncoderBuffer::new(&mut encoder_bytes);
+        let mut decoder_bytes = [0; 512];
+        assert!(keyset
+            .encrypt_packet(buffer, true, |buffer, _key, phase| {
+                assert_eq!(phase, KeyPhase::One);
+                let payload = ProtectedPayload::new(0, &mut decoder_bytes);
+
+                Ok((payload, buffer))
+            })
+            .is_ok());
+    }
+
+    //= https://www.rfc-editor.org/rfc/rfc9001#section-6.2
+    //= type=test
+    //# The endpoint MUST update its
+    //# send keys to the corresponding key phase in response, as described in
+    //# Section 6.1.
+    #[test]
+    fn test_peer_key_update_before_handshake_confirmed() {
+        let clock = Clock::default();
+        let mut keyset = KeySet::new(TestKey::default(), Default::default());
+        assert_eq!(keyset.encryption_phase(false), KeyPhase::Zero);
+
+        // The peer can confirm the handshake, and initiate a key update, before we do
+        let mut buffer = [0u8; 128];
+        let short_packet = make_short_packet(&mut buffer, true, 10);
+        keyset
+            .decrypt_packet(short_packet, clock.get_time())
+            .unwrap();
+
+        assert_eq!(keyset.encryption_phase(false), KeyPhase::One);
     }
 
     /// Builds an `EncryptedShort` (1-RTT) packet whose key-phase bit and packet

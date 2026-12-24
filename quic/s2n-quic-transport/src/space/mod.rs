@@ -518,12 +518,13 @@ impl<Config: endpoint::Config> PacketSpaceManager<Config> {
         let mut can_send_initial = self.initial.is_some();
         let mut can_send_handshake = self.handshake.is_some();
         let can_send_application = self.application.is_some();
+        let is_handshake_confirmed = self.is_handshake_confirmed();
 
         //= https://www.rfc-editor.org/rfc/rfc9000#section-10.2.3
         //# After the handshake is confirmed (see
         //# Section 4.1.2 of [QUIC-TLS]), an endpoint MUST send any
         //# CONNECTION_CLOSE frames in a 1-RTT packet.
-        if self.is_handshake_confirmed() {
+        if is_handshake_confirmed {
             can_send_initial = false;
             can_send_handshake = false;
             debug_assert!(
@@ -558,9 +559,14 @@ impl<Config: endpoint::Config> PacketSpaceManager<Config> {
 
         packet_buffer.write(|buffer| {
             macro_rules! write_packet {
-                ($buffer:expr, $space:ident, $check:expr, $frame:expr) => {
+                ($buffer:expr, $space:ident, $check:expr, $frame:expr $(, $is_handshake_confirmed:expr)?) => {
                     if let Some((space, _handshake_status)) = self.$space().filter(|_| $check) {
-                        let result = space.on_transmit_close(context, &$frame, $buffer);
+                        let result = space.on_transmit_close(
+                            context,
+                            &$frame,
+                            $($is_handshake_confirmed,)?
+                            $buffer,
+                        );
 
                         match result {
                             Ok((outcome, buffer)) => {
@@ -591,7 +597,8 @@ impl<Config: endpoint::Config> PacketSpaceManager<Config> {
                 buffer,
                 application_mut,
                 can_send_application,
-                connection_close
+                connection_close,
+                is_handshake_confirmed
             )
         })
     }
