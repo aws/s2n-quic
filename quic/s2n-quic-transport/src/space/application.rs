@@ -59,10 +59,6 @@ pub struct ApplicationSpace<Config: endpoint::Config> {
     //= https://www.rfc-editor.org/rfc/rfc9001#section-6.3
     //# For this reason, endpoints MUST be able to retain two sets of packet
     //# protection keys for receiving packets: the current and the next.
-
-    //= https://www.rfc-editor.org/rfc/rfc9001#section-6.1
-    //# An endpoint MUST NOT initiate a key update prior to having confirmed
-    //# the handshake (Section 4.1.2).
     /// The crypto suite for application data
     /// TODO: What about ZeroRtt?
     key_set: KeySet<<<Config::TLSEndpoint as tls::Endpoint>::Session as CryptoSuite>::OneRttKey>,
@@ -205,6 +201,7 @@ impl<Config: endpoint::Config> ApplicationSpace<Config> {
         let transmission_mode = context.transmission_mode;
         let min_packet_len = context.min_packet_len;
         let bytes_progressed = self.stream_manager.outgoing_bytes_progressed();
+        let is_handshake_confirmed = handshake_status.is_confirmed();
 
         let payload = transmission::Transmission {
             config: PhantomData::<Config>,
@@ -235,24 +232,26 @@ impl<Config: endpoint::Config> ApplicationSpace<Config> {
 
         let spin_bit = self.spin_bit;
         let header_key = &self.header_key;
-        let (_protected_packet, buffer) =
-            self.key_set
-                .encrypt_packet(buffer, |buffer, key, key_phase| {
-                    let packet = Short {
-                        spin_bit,
-                        key_phase,
-                        destination_connection_id,
-                        packet_number,
-                        payload,
-                    };
-                    packet.encode_packet(
-                        key,
-                        header_key,
-                        packet_number_encoder,
-                        min_packet_len,
-                        buffer,
-                    )
-                })?;
+        let (_protected_packet, buffer) = self.key_set.encrypt_packet(
+            buffer,
+            is_handshake_confirmed,
+            |buffer, key, key_phase| {
+                let packet = Short {
+                    spin_bit,
+                    key_phase,
+                    destination_connection_id,
+                    packet_number,
+                    payload,
+                };
+                packet.encode_packet(
+                    key,
+                    header_key,
+                    packet_number_encoder,
+                    min_packet_len,
+                    buffer,
+                )
+            },
+        )?;
 
         outcome.bytes_progressed +=
             (self.stream_manager.outgoing_bytes_progressed() - bytes_progressed).as_u64() as usize;
@@ -368,6 +367,7 @@ impl<Config: endpoint::Config> ApplicationSpace<Config> {
         &mut self,
         context: &mut ConnectionTransmissionContext<Config>,
         connection_close: &ConnectionClose,
+        is_handshake_confirmed: bool,
         buffer: EncoderBuffer<'a>,
     ) -> Result<(transmission::Outcome, EncoderBuffer<'a>), PacketEncodingError<'a>> {
         let packet_number = self.tx_packet_numbers.next();
@@ -394,24 +394,26 @@ impl<Config: endpoint::Config> ApplicationSpace<Config> {
         let spin_bit = self.spin_bit;
         let min_packet_len = context.min_packet_len;
         let header_key = &self.header_key;
-        let (_protected_packet, buffer) =
-            self.key_set
-                .encrypt_packet(buffer, |buffer, key, key_phase| {
-                    let packet = Short {
-                        spin_bit,
-                        key_phase,
-                        destination_connection_id,
-                        packet_number,
-                        payload,
-                    };
-                    packet.encode_packet(
-                        key,
-                        header_key,
-                        packet_number_encoder,
-                        min_packet_len,
-                        buffer,
-                    )
-                })?;
+        let (_protected_packet, buffer) = self.key_set.encrypt_packet(
+            buffer,
+            is_handshake_confirmed,
+            |buffer, key, key_phase| {
+                let packet = Short {
+                    spin_bit,
+                    key_phase,
+                    destination_connection_id,
+                    packet_number,
+                    payload,
+                };
+                packet.encode_packet(
+                    key,
+                    header_key,
+                    packet_number_encoder,
+                    min_packet_len,
+                    buffer,
+                )
+            },
+        )?;
 
         context
             .publisher
@@ -1185,9 +1187,23 @@ struct SkippedPacketNumber {
 #[cfg(any(test, feature = "testing"))]
 mod tests {
     use super::*;
-    use crate::path::testing::helper_path_server;
+    use crate::{
+        connection::{ConnectionIdMapper, InternalConnectionIdGenerator},
+        endpoint::testing::Client,
+        path::testing::{helper_path_client, helper_path_server},
+        stream::DefaultStreamManager,
+    };
     use bolero::check;
-    use s2n_quic_core::random;
+    use core::time::Duration;
+    use s2n_quic_core::{
+        ack,
+        connection::limits::Limits,
+        crypto::key::testing::{HeaderKey, Key},
+        datagram::Endpoint as _,
+        packet::{interceptor, KeyPhase},
+        random, stateless_reset,
+        time::{Clock as _, NoopClock},
+    };
 
     #[test]
     fn fuzz_arm_skip_counter() {
@@ -1209,5 +1225,114 @@ mod tests {
             assert!(lower + MIN_SKIP_COUNTER_VALUE <= *skip_counter.unwrap(),);
             assert!(*skip_counter.unwrap() <= upper + MIN_SKIP_COUNTER_VALUE,);
         })
+    }
+
+    /// Creates the application space of a client, which wants to initiate a key update as soon as
+    /// it has sent a packet
+    fn helper_key_update_space(now: Timestamp) -> ApplicationSpace<Client> {
+        let limits = Limits::default();
+        let flow_control_limits = limits.advertised_flow_control_limits();
+        let key = Key {
+            confidentiality_limit: limited::Limits::default().key_update_window,
+            ..Default::default()
+        };
+        let (sender, receiver) = s2n_quic_core::datagram::Disabled::default().create_connection(
+            &s2n_quic_core::datagram::ConnectionInfo::new(0, futures_test::task::noop_waker()),
+        );
+
+        ApplicationSpace::new(
+            key,
+            HeaderKey::default(),
+            now,
+            DefaultStreamManager::new(
+                &limits,
+                endpoint::Type::Client,
+                flow_control_limits,
+                flow_control_limits,
+                Duration::from_millis(30),
+            ),
+            AckManager::new(PacketNumberSpace::ApplicationData, ack::Settings::default()),
+            KeepAlive::new(None, Duration::from_secs(30)),
+            datagram::Manager::new(sender, receiver, 0),
+            dc::Manager::disabled(),
+        )
+    }
+
+    //= https://www.rfc-editor.org/rfc/rfc9001#section-6.1
+    //= type=test
+    //# An endpoint MUST NOT initiate a key update prior to having confirmed
+    //# the handshake (Section 4.1.2).
+    #[test]
+    fn client_does_not_update_keys_before_handshake_confirmed() {
+        let now = NoopClock.get_time();
+        let mut space = helper_key_update_space(now);
+
+        let random = &mut random::testing::Generator(123);
+        let id = InternalConnectionIdGenerator::new().generate_id();
+        let mut mapper = ConnectionIdMapper::new(random, endpoint::Type::Client);
+        let mut path_manager = path::Manager::new(
+            helper_path_client(),
+            mapper.create_client_peer_id_registry(id, true),
+        );
+        let mut local_id_registry = mapper.create_local_id_registry(
+            id,
+            &connection::LocalId::TEST_ID,
+            None,
+            stateless_reset::token::testing::TEST_TOKEN_1,
+            true,
+        );
+        let mut subscriber = event::testing::Subscriber::no_snapshot();
+
+        let mut transmit = |handshake_status: &mut HandshakeStatus| {
+            let mut buffer = [0; 1200];
+            let mut event_context = ();
+            let mut publisher = event::ConnectionPublisherSubscriber::new(
+                event::builder::ConnectionMeta {
+                    endpoint_type: endpoint::Type::Client,
+                    id: id.into(),
+                    timestamp: now,
+                },
+                1,
+                &mut subscriber,
+                &mut event_context,
+            );
+            let mut context = ConnectionTransmissionContext {
+                quic_version: 1,
+                timestamp: now,
+                path_id: path_manager.active_path_id(),
+                path_manager: &mut path_manager,
+                local_id_registry: &mut local_id_registry,
+                outcome: &mut transmission::Outcome::default(),
+                ecn: Default::default(),
+                min_packet_len: None,
+                transmission_mode: transmission::Mode::Normal,
+                random_generator: random,
+                publisher: &mut publisher,
+                packet_interceptor: &mut interceptor::Disabled::default(),
+            };
+
+            // a PING that is still in flight is not transmitted again
+            space.ping = flag::Ping::default();
+            space.ping();
+            space
+                .on_transmit(
+                    &mut context,
+                    transmission::Constraint::None,
+                    handshake_status,
+                    EncoderBuffer::new(&mut buffer),
+                )
+                .unwrap();
+
+            KeyPhase::from_tag(buffer[0])
+        };
+
+        // The key needs an update after the first packet, but HANDSHAKE_DONE was not received yet
+        let mut handshake_status = HandshakeStatus::ClientComplete;
+        for _ in 0..3 {
+            assert_eq!(transmit(&mut handshake_status), KeyPhase::Zero);
+        }
+
+        let mut handshake_status = HandshakeStatus::Confirmed;
+        assert_eq!(transmit(&mut handshake_status), KeyPhase::One);
     }
 }
