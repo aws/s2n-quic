@@ -7,6 +7,7 @@ use s2n_quic::provider::event::events::{self};
 use std::{
     net::SocketAddr,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 macro_rules! event_recorder {
@@ -65,6 +66,15 @@ macro_rules! event_recorder {
 event_recorder!(FrameSent, FrameSent, on_frame_sent);
 event_recorder!(PacketSent, PacketSent, on_packet_sent);
 event_recorder!(MtuUpdated, MtuUpdated, on_mtu_updated);
+event_recorder!(
+    AckDelay,
+    AckDelay,
+    on_ack_delay,
+    Duration,
+    |event: &events::AckDelay, storage: &mut Vec<Duration>| {
+        storage.push(event.delay);
+    }
+);
 event_recorder!(
     PathUpdated,
     RecoveryMetrics,
