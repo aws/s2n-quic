@@ -602,6 +602,7 @@ impl<Config: endpoint::Config> ConnectionImpl<Config> {
                         packet_interceptor,
                     },
                     space_manager: &mut self.space_manager,
+                    ack_only: false,
                 })
                 .is_ok()
             {
@@ -1055,6 +1056,7 @@ impl<Config: endpoint::Config> connection::Trait for ConnectionImpl<Config> {
                                 packet_interceptor,
                             ),
                             space_manager: &mut self.space_manager,
+                            ack_only: false,
                         })
                         .is_ok()
                 {
@@ -1076,6 +1078,34 @@ impl<Config: endpoint::Config> connection::Trait for ConnectionImpl<Config> {
                                 packet_interceptor,
                             ),
                             space_manager: &mut self.space_manager,
+                            ack_only: false,
+                        })
+                        .is_ok()
+                {
+                    count += 1;
+                }
+
+                //= https://www.rfc-editor.org/rfc/rfc9002#section-7.7
+                //# To avoid delaying their delivery to the peer, packets
+                //# containing only ACK frames SHOULD therefore not be paced.
+                let active_path = self.path_manager.active_path();
+                if !active_path.can_transmit(timestamp)
+                    && !active_path.at_amplification_limit()
+                    && self.space_manager.requires_ack()
+                    && queue
+                        .push(ConnectionTransmission {
+                            context: transmission_context!(
+                                self,
+                                &mut outcome,
+                                path_id,
+                                timestamp,
+                                transmission::Mode::Normal,
+                                random_generator,
+                                subscriber,
+                                packet_interceptor,
+                            ),
+                            space_manager: &mut self.space_manager,
+                            ack_only: true,
                         })
                         .is_ok()
                 {
@@ -2443,7 +2473,11 @@ impl<Config: endpoint::Config> transmission::interest::Provider for ConnectionIm
         query: &mut Q,
     ) -> transmission::interest::Result {
         if self.timers.pacing_timer.is_armed() {
-            // If the pacing timer is armed, it is too early to transmit
+            // If the pacing timer is armed, it is too early to transmit anything other than ACKs
+            if self.space_manager.requires_ack() {
+                query.on_forced()?;
+            }
+
             return Ok(());
         }
 

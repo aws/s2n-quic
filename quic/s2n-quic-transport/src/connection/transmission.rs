@@ -46,6 +46,8 @@ impl<Config: endpoint::Config> ConnectionTransmissionContext<'_, '_, Config> {
 pub struct ConnectionTransmission<'a, 'sub, Config: endpoint::Config> {
     pub context: ConnectionTransmissionContext<'a, 'sub, Config>,
     pub space_manager: &'a mut PacketSpaceManager<Config>,
+    /// Only transmit pending ACKs, regardless of what else the connection has to send
+    pub ack_only: bool,
 }
 
 impl<Config: endpoint::Config> tx::Message for ConnectionTransmission<'_, '_, Config> {
@@ -121,24 +123,26 @@ impl<Config: endpoint::Config> tx::Message for ConnectionTransmission<'_, '_, Co
         //# (see Appendix B.2) to be larger than the congestion window, unless
         //# the packet is sent on a PTO timer expiration (see Section 6.2) or
         //# when entering recovery (see Section 7.3.2).
-        let transmission_constraint =
-            if space_manager.requires_probe() && self.context.transmission_mode.is_normal() {
-                //= https://www.rfc-editor.org/rfc/rfc9002#section-6.2.4
-                //# When a PTO timer expires, a sender MUST send at least one ack-
-                //# eliciting packet in the packet number space as a probe.
+        let transmission_constraint = if self.ack_only {
+            // ACKs are the only frames that can be written while congestion limited
+            transmission::Constraint::CongestionLimited
+        } else if space_manager.requires_probe() && self.context.transmission_mode.is_normal() {
+            //= https://www.rfc-editor.org/rfc/rfc9002#section-6.2.4
+            //# When a PTO timer expires, a sender MUST send at least one ack-
+            //# eliciting packet in the packet number space as a probe.
 
-                //= https://www.rfc-editor.org/rfc/rfc9002#section-6.2.4
-                //# An endpoint SHOULD include new data in packets that are sent on PTO
-                //# expiration.  Previously sent data MAY be sent if no new data can be
-                //# sent.
+            //= https://www.rfc-editor.org/rfc/rfc9002#section-6.2.4
+            //# An endpoint SHOULD include new data in packets that are sent on PTO
+            //# expiration.  Previously sent data MAY be sent if no new data can be
+            //# sent.
 
-                //= https://www.rfc-editor.org/rfc/rfc9002#section-7.5
-                //# Probe packets MUST NOT be blocked by the congestion controller.
-                self.context.transmission_mode = transmission::Mode::LossRecoveryProbing;
-                transmission::Constraint::None
-            } else {
-                self.context.path().transmission_constraint()
-            };
+            //= https://www.rfc-editor.org/rfc/rfc9002#section-7.5
+            //# Probe packets MUST NOT be blocked by the congestion controller.
+            self.context.transmission_mode = transmission::Mode::LossRecoveryProbing;
+            transmission::Constraint::None
+        } else {
+            self.context.path().transmission_constraint()
+        };
 
         let max_datagram_size = self
             .context
