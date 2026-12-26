@@ -310,7 +310,7 @@ impl RttEstimator {
         //= https://www.rfc-editor.org/rfc/rfc9002#section-5.3
         //# *  MUST NOT subtract the acknowledgement delay from the RTT sample if
         //#    the resulting value is smaller than the min_rtt.
-        if self.min_rtt + ack_delay < self.latest_rtt {
+        if self.min_rtt + ack_delay <= self.latest_rtt {
             adjusted_rtt -= ack_delay;
         } else if !is_handshake_confirmed {
             //= https://www.rfc-editor.org/rfc/rfc9002#section-5.3
@@ -1146,5 +1146,58 @@ mod test {
                 // Allow for rounding
             }
         }
+    }
+
+    //= https://www.rfc-editor.org/rfc/rfc9002#section-5.3
+    //= type=test
+    //# adjusted_rtt = latest_rtt
+    //# if (latest_rtt >= min_rtt + ack_delay):
+    //#     adjusted_rtt = latest_rtt - ack_delay
+    #[test]
+    fn ack_delay_is_subtracted_at_min_rtt_boundary() {
+        let mut rtt_estimator = RttEstimator::new(Duration::from_millis(333));
+        rtt_estimator.on_max_ack_delay(MaxAckDelay::try_from(Duration::from_millis(50)).unwrap());
+        let now = NoopClock.get_time();
+        rtt_estimator.update_rtt(
+            Duration::ZERO,
+            Duration::from_millis(100),
+            now,
+            true,
+            PacketNumberSpace::ApplicationData,
+        );
+        rtt_estimator.update_rtt(
+            Duration::from_millis(50),
+            Duration::from_millis(150),
+            now + Duration::from_millis(150),
+            true,
+            PacketNumberSpace::ApplicationData,
+        );
+        assert_eq!(rtt_estimator.min_rtt(), Duration::from_millis(100));
+        // latest_rtt == min_rtt + ack_delay, so the adjusted sample is 100ms
+        assert_eq!(rtt_estimator.smoothed_rtt(), Duration::from_millis(100));
+    }
+
+    #[test]
+    fn zero_ack_delay_new_min_sample_is_used_before_confirmation() {
+        let mut rtt_estimator = RttEstimator::new(Duration::from_millis(333));
+        let now = NoopClock.get_time();
+        rtt_estimator.update_rtt(
+            Duration::ZERO,
+            Duration::from_millis(100),
+            now,
+            false,
+            PacketNumberSpace::Initial,
+        );
+        assert_eq!(rtt_estimator.smoothed_rtt(), Duration::from_millis(100));
+        rtt_estimator.update_rtt(
+            Duration::ZERO,
+            Duration::from_millis(50),
+            now + Duration::from_millis(100),
+            false,
+            PacketNumberSpace::Initial,
+        );
+        assert_eq!(rtt_estimator.min_rtt(), Duration::from_millis(50));
+        // 7/8 * 100ms + 1/8 * 50ms
+        assert_eq!(rtt_estimator.smoothed_rtt(), Duration::from_micros(93_750));
     }
 }
