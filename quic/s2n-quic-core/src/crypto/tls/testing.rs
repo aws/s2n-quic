@@ -589,8 +589,8 @@ impl<K: Key, Hk: HeaderKey> fmt::Debug for Space<K, Hk> {
 
 impl<K: Key, Hk: HeaderKey> Space<K, Hk> {
     pub fn transfer<O: Key, Ohk: HeaderKey>(&mut self, other: &mut Space<O, Ohk>) {
-        self.rx.extend(other.tx.drain(..));
-        other.rx.extend(self.tx.drain(..));
+        self.rx.append(&mut other.tx);
+        other.rx.append(&mut self.tx);
     }
 
     fn tx(&mut self, bytes: Bytes) {
