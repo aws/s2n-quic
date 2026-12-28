@@ -108,7 +108,9 @@ impl MissingData {
         // Instead, we just use a simple range
 
         let frame_start = *frame.offset;
-        let frame_end = *(frame.offset + frame.data.len());
+        // This operation can't overflow with u64. The offset is
+        // at most 2^62-1 and a slice is at most 2^63-1 bytes.
+        let frame_end = frame_start + frame.data.len() as u64;
         let frame_range = frame_start..frame_end;
 
         // update the start if it overlaps the offset of the frame
