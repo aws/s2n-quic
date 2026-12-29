@@ -250,3 +250,32 @@ impl Oracle {
         count
     }
 }
+
+#[test]
+fn insert_monotonic_back_fastpath() {
+    let mut set: IntervalSet<u8> = IntervalSet::with_limit(NonZeroUsize::new(2).unwrap());
+    set.insert(0..=2).unwrap();
+    // Adjacent at back: coalesces without growing interval count
+    set.insert(3..=5).unwrap();
+    assert_eq!(set.interval_len(), 1);
+    assert_eq!(set.count(), 6);
+
+    // Disjoint at back: adds 2nd interval (hits limit)
+    set.insert(10..=12).unwrap();
+    assert_eq!(set.interval_len(), 2);
+
+    // Adjacent at back when at limit: must still succeed
+    set.insert(13..=15).unwrap();
+    assert_eq!(set.interval_len(), 2);
+
+    // Disjoint at back when at limit: must return LimitExceeded
+    assert!(set.insert(20..=22).is_err());
+    assert_eq!(set.interval_len(), 2);
+
+    // Boundary at u8::MAX
+    let mut max_set: IntervalSet<u8> = IntervalSet::new();
+    max_set.insert(250..=254).unwrap();
+    max_set.insert(u8::MAX..=u8::MAX).unwrap();
+    assert_eq!(max_set.interval_len(), 1);
+    assert!(max_set.contains(&u8::MAX));
+}

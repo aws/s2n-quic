@@ -299,7 +299,22 @@ impl<T: IntervalBound> IntervalSet<T> {
     pub fn insert<R: RangeBounds<T>>(&mut self, interval: R) -> Result<(), IntervalSetError> {
         let interval = Interval::from_range_bounds(interval)?;
 
-        if self.intervals.is_empty() {
+        if let Some(back) = self.intervals.back_mut() {
+            if interval.start > back.end {
+                if back.end.step_up() == Some(interval.start) {
+                    back.end = interval.end;
+                } else {
+                    if let Some(limit) = self.limit {
+                        if self.intervals.len() >= limit.get() {
+                            return Err(IntervalSetError::LimitExceeded);
+                        }
+                    }
+                    self.intervals.push_back(interval);
+                }
+                self.check_integrity();
+                return Ok(());
+            }
+        } else {
             self.intervals.push_front(interval);
             return Ok(());
         }
