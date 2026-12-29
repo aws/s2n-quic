@@ -172,14 +172,14 @@ impl Provider {
             return Ok((peer, HandshakeKind::Cached));
         }
 
-        // Ensure that even if the future is dropped a handshake is driven to completion in th
+        // Ensure that even if the future is dropped a handshake is driven to completion in the
         // background.
         if self.state.runtime.is_some() {
             let _ = self.background_handshake_with(peer, server_name.clone());
         }
 
         let state = self.state.clone();
-        if let Some((runtime, _)) = self.state.runtime.as_ref() {
+        let kind = if let Some((runtime, _)) = self.state.runtime.as_ref() {
             runtime
                 .spawn(async move {
                     state
@@ -187,13 +187,13 @@ impl Provider {
                         .connect(peer, HandshakeReason::User, server_name)
                         .await
                 })
-                .await??;
+                .await??
         } else {
             state
                 .client
                 .connect(peer, HandshakeReason::User, server_name)
-                .await?;
-        }
+                .await?
+        };
 
         // already recorded a metric above in get_tracked.
         let peer = self.state.map.get_untracked(peer).ok_or_else(|| {
@@ -203,7 +203,7 @@ impl Provider {
             )
         })?;
 
-        Ok((peer, HandshakeKind::Fresh))
+        Ok((peer, kind))
     }
 
     /// Handshake with a peer in the background.
@@ -238,8 +238,7 @@ impl Provider {
             panic!("background_handshake_with not supported with deterministic testing");
         }
 
-        // Technically this might not be true (the handshake may get deduplicated), but it's close
-        // enough to accurate that we're OK claiming it's true.
+        // The background task may still find cached credentials or join an existing handshake.
         Ok(HandshakeKind::Fresh)
     }
 
@@ -268,15 +267,15 @@ impl Provider {
             .state
             .client
             .connect(peer, HandshakeReason::User, server_name);
-        if let Some((runtime, _)) = self.state.runtime.as_ref() {
+        let kind = if let Some((runtime, _)) = self.state.runtime.as_ref() {
             runtime.block_on(fut)?
         } else {
             panic!("blocking_handshake_with not supported with deterministic testing");
-        }
+        };
 
         debug_assert!(self.state.map.contains(&peer));
 
-        Ok(HandshakeKind::Fresh)
+        Ok(kind)
     }
 
     /// This forces a handshake with the given peer, ignoring whether there's already an entry or
@@ -294,7 +293,7 @@ impl Provider {
                 .spawn(async move {
                     state
                         .client
-                        .connect(peer, HandshakeReason::User, server_name)
+                        .connect_unconditionally(peer, server_name)
                         .await
                 })
                 .await??;

@@ -12,8 +12,10 @@ use tracing::trace;
 mod macros;
 
 #[cfg(any(test, feature = "testing"))]
+#[allow(clippy::redundant_field_names)]
 pub mod bach;
 #[cfg(feature = "tokio")]
+#[allow(clippy::redundant_field_names)]
 pub mod tokio;
 pub use time::clock::Cached;
 

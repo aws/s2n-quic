@@ -98,6 +98,8 @@ pub enum Kind {
     OutOfOrder { expected: u64, actual: u64 },
     #[error("the peer exceeded the max data window")]
     MaxDataExceeded,
+    #[error("the peer fragmented the stream beyond what the receive buffer tracks")]
+    TooFragmented,
     #[error("invalid fin")]
     InvalidFin,
     #[error("out of range")]
@@ -180,6 +182,8 @@ impl Error {
             }
             Kind::IdleTimeout => None,
             Kind::MaxDataExceeded => Some(transport::Error::FLOW_CONTROL_ERROR.into()),
+            // matches what the s2n-quic stream path returns for this condition
+            Kind::TooFragmented => Some(transport::Error::INTERNAL_ERROR.into()),
             Kind::InvalidFin | Kind::TruncatedTransport => {
                 Some(transport::Error::FINAL_SIZE_ERROR.into())
             }
@@ -206,6 +210,7 @@ impl From<buffer::Error<Error>> for Error {
         match value {
             buffer::Error::OutOfRange => Kind::OutOfRange.err(),
             buffer::Error::InvalidFin => Kind::InvalidFin.err(),
+            buffer::Error::TooManySlots => Kind::TooFragmented.err(),
             buffer::Error::ReaderError(error) => error,
         }
     }
@@ -228,6 +233,7 @@ impl From<Kind> for std::io::ErrorKind {
             Kind::Duplicate => ErrorKind::InvalidData,
             Kind::CredentialMismatch { .. } | Kind::StreamMismatch { .. } => ErrorKind::InvalidData,
             Kind::MaxDataExceeded => ErrorKind::ConnectionAborted,
+            Kind::TooFragmented => ErrorKind::ConnectionAborted,
             Kind::InvalidFin => ErrorKind::InvalidData,
             Kind::TruncatedTransport => ErrorKind::UnexpectedEof,
             Kind::OutOfRange => ErrorKind::ConnectionAborted,

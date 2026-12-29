@@ -353,6 +353,16 @@ pub struct ReceiveStream {
     /// The receive buffer is cleared in the terminal states, so the size is kept here
     /// to detect conflicting RESET_STREAM frames after the stream has finished.
     final_size: Option<u64>,
+    /// The slot count this stream last reported to the connection
+    reported_slots: usize,
+}
+
+impl Drop for ReceiveStream {
+    fn drop(&mut self) {
+        self.flow_controller
+            .connection_flow_controller
+            .update_slots(self.reported_slots, 0);
+    }
 }
 
 impl ReceiveStream {
@@ -383,6 +393,7 @@ impl ReceiveStream {
             final_state_observed: is_closed,
             final_size: None,
             detached: is_closed,
+            reported_slots: 0,
         };
 
         if is_closed {
@@ -391,6 +402,20 @@ impl ReceiveStream {
         }
 
         result
+    }
+
+    /// Reports this stream's current slot count to the connection
+    fn sync_slots(&mut self) {
+        let current = self.receive_buffer.slot_count();
+        self.flow_controller
+            .connection_flow_controller
+            .update_slots(self.reported_slots, current);
+        self.reported_slots = current;
+    }
+
+    fn reset_receive_buffer(&mut self) {
+        self.receive_buffer.reset();
+        self.sync_slots();
     }
 
     // These functions are called from the packet delivery thread
@@ -530,6 +555,10 @@ impl ReceiveStream {
                         //# of type FINAL_SIZE_ERROR; see Section 11 for details on error
                         //# handling.
                         buffer::Error::InvalidFin => transport::Error::FINAL_SIZE_ERROR,
+                        // The peer sent more non-contiguous stream fragments than this stream
+                        // will track. This is a local resource limit rather than a violation of
+                        // an advertised flow control window, so it maps to INTERNAL_ERROR.
+                        buffer::Error::TooManySlots => transport::Error::INTERNAL_ERROR,
                         buffer::Error::ReaderError(_) => {
                             unreachable!("reader is infallible")
                         }
@@ -537,6 +566,23 @@ impl ReceiveStream {
                     .with_reason("data reception error")
                     .with_frame_type(frame.tag().into())
                 })?;
+
+                // Report this stream's slot count to the connection before checking the shared
+                // limit below.
+                self.sync_slots();
+
+                // The buffer's cap bounds one stream; this bounds their sum. The connection is
+                // closed since the write that trips a shared limit is not necessarily from the
+                // stream holding the slots.
+                if self
+                    .flow_controller
+                    .connection_flow_controller
+                    .slots_exceeded()
+                {
+                    return Err(transport::Error::INTERNAL_ERROR
+                        .with_reason("connection stream fragmentation limit exceeded")
+                        .with_frame_type(frame.tag().into()));
+                }
 
                 // wake the waiter if the buffer has data and the len has crossed the watermark
                 let mut should_wake = self
@@ -599,7 +645,7 @@ impl ReceiveStream {
                     // buffered data might already have been consumed. In this
                     // case we directly go into [`ReceiveStreamState::DataRead`]
                     if frame.is_fin && self.receive_buffer.consumed_len() == total_size {
-                        self.receive_buffer.reset();
+                        self.reset_receive_buffer();
                         self.state = ReceiveStreamState::DataRead;
                     }
                 }
@@ -736,7 +782,7 @@ impl ReceiveStream {
         self.flow_controller.stop_sync();
 
         // Reset the stream receive buffer
-        self.receive_buffer.reset();
+        self.reset_receive_buffer();
 
         // The data which was inside the receive buffer had actually not been
         // consumed. And if the peer signaled us a bigger final size than what
@@ -867,7 +913,7 @@ impl ReceiveStream {
 
             // We clear the receive buffer, to free up any buffer
             // space which had been allocated but not used
-            self.receive_buffer.reset();
+            self.reset_receive_buffer();
 
             // Stop synchronizing the stream flow control window and release all
             // outstanding connection flow control credits so that other streams
@@ -958,6 +1004,8 @@ impl ReceiveStream {
             should_wake = true;
         }
 
+        self.sync_slots();
+
         // Check for the end of stream and transition to
         // [`ReceiveStreamState::DataRead`] if necessary.
         if let Some(total_size) = total_size {
@@ -972,7 +1020,7 @@ impl ReceiveStream {
 
                 // We clear the receive buffer, to free up any buffer
                 // space which had been allocated but not used
-                self.receive_buffer.reset();
+                self.reset_receive_buffer();
 
                 // clear the waiter
                 self.read_waiter = None;
