@@ -37,10 +37,13 @@ where
     }
     #[inline]
     pub unsafe fn raw_get_bit(this: *const Self, index: usize) -> bool {
-        debug_assert!(index / 8 < core::mem::size_of::<Storage>());
-        let byte_index = index / 8;
-        let byte = *(core::ptr::addr_of!((*this).storage) as *const u8).offset(byte_index as isize);
-        Self::extract_bit(byte, index)
+        unsafe {
+            debug_assert!(index / 8 < core::mem::size_of::<Storage>());
+            let byte_index = index / 8;
+            let byte =
+                *(core::ptr::addr_of!((*this).storage) as *const u8).offset(byte_index as isize);
+            Self::extract_bit(byte, index)
+        }
     }
     #[inline]
     fn change_bit(byte: u8, index: usize, val: bool) -> u8 {
@@ -65,11 +68,13 @@ where
     }
     #[inline]
     pub unsafe fn raw_set_bit(this: *mut Self, index: usize, val: bool) {
-        debug_assert!(index / 8 < core::mem::size_of::<Storage>());
-        let byte_index = index / 8;
-        let byte =
-            (core::ptr::addr_of_mut!((*this).storage) as *mut u8).offset(byte_index as isize);
-        *byte = Self::change_bit(*byte, index, val);
+        unsafe {
+            debug_assert!(index / 8 < core::mem::size_of::<Storage>());
+            let byte_index = index / 8;
+            let byte =
+                (core::ptr::addr_of_mut!((*this).storage) as *mut u8).offset(byte_index as isize);
+            *byte = Self::change_bit(*byte, index, val);
+        }
     }
     #[inline]
     pub fn get(&self, bit_offset: usize, bit_width: u8) -> u64 {
@@ -91,21 +96,25 @@ where
     }
     #[inline]
     pub unsafe fn raw_get(this: *const Self, bit_offset: usize, bit_width: u8) -> u64 {
-        debug_assert!(bit_width <= 64);
-        debug_assert!(bit_offset / 8 < core::mem::size_of::<Storage>());
-        debug_assert!((bit_offset + (bit_width as usize)) / 8 <= core::mem::size_of::<Storage>());
-        let mut val = 0;
-        for i in 0..(bit_width as usize) {
-            if Self::raw_get_bit(this, i + bit_offset) {
-                let index = if cfg!(target_endian = "big") {
-                    bit_width as usize - 1 - i
-                } else {
-                    i
-                };
-                val |= 1 << index;
+        unsafe {
+            debug_assert!(bit_width <= 64);
+            debug_assert!(bit_offset / 8 < core::mem::size_of::<Storage>());
+            debug_assert!(
+                (bit_offset + (bit_width as usize)) / 8 <= core::mem::size_of::<Storage>()
+            );
+            let mut val = 0;
+            for i in 0..(bit_width as usize) {
+                if Self::raw_get_bit(this, i + bit_offset) {
+                    let index = if cfg!(target_endian = "big") {
+                        bit_width as usize - 1 - i
+                    } else {
+                        i
+                    };
+                    val |= 1 << index;
+                }
             }
+            val
         }
-        val
     }
     #[inline]
     pub fn set(&mut self, bit_offset: usize, bit_width: u8, val: u64) {
@@ -125,18 +134,22 @@ where
     }
     #[inline]
     pub unsafe fn raw_set(this: *mut Self, bit_offset: usize, bit_width: u8, val: u64) {
-        debug_assert!(bit_width <= 64);
-        debug_assert!(bit_offset / 8 < core::mem::size_of::<Storage>());
-        debug_assert!((bit_offset + (bit_width as usize)) / 8 <= core::mem::size_of::<Storage>());
-        for i in 0..(bit_width as usize) {
-            let mask = 1 << i;
-            let val_bit_is_set = val & mask == mask;
-            let index = if cfg!(target_endian = "big") {
-                bit_width as usize - 1 - i
-            } else {
-                i
-            };
-            Self::raw_set_bit(this, index + bit_offset, val_bit_is_set);
+        unsafe {
+            debug_assert!(bit_width <= 64);
+            debug_assert!(bit_offset / 8 < core::mem::size_of::<Storage>());
+            debug_assert!(
+                (bit_offset + (bit_width as usize)) / 8 <= core::mem::size_of::<Storage>()
+            );
+            for i in 0..(bit_width as usize) {
+                let mask = 1 << i;
+                let val_bit_is_set = val & mask == mask;
+                let index = if cfg!(target_endian = "big") {
+                    bit_width as usize - 1 - i
+                } else {
+                    i
+                };
+                Self::raw_set_bit(this, index + bit_offset, val_bit_is_set);
+            }
         }
     }
 }
@@ -277,10 +290,10 @@ pub struct tvbuff {
     _unused: [u8; 0],
 }
 pub type tvbuff_t = u8;
-extern "C" {
+unsafe extern "C" {
     pub fn tvb_reported_length(tvb: *const tvbuff_t) -> guint;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Returns target for convenience. Does not suffer from possible\n expense of tvb_get_ptr(), since this routine is smart enough\n to copy data in chunks if the request range actually exists in\n different \"real\" tvbuffs. This function assumes that the target\n memory is already allocated; it does not allocate or free the\n target memory."]
     pub fn tvb_memcpy(
         tvb: *mut tvbuff_t,
@@ -916,7 +929,7 @@ pub type proto_tree = proto_node;
 pub type proto_item = proto_node;
 pub type proto_tree_foreach_func =
     ::std::option::Option<unsafe extern "C" fn(arg1: *mut proto_node, arg2: gpointer)>;
-extern "C" {
+unsafe extern "C" {
     pub fn proto_tree_children_foreach(
         tree: *mut proto_tree,
         func: proto_tree_foreach_func,
@@ -938,54 +951,54 @@ const _: () = {
     ["Offset of field: proto_plugin::register_handoff"]
         [::std::mem::offset_of!(proto_plugin, register_handoff) - 8usize];
 };
-extern "C" {
+unsafe extern "C" {
     #[doc = " Register dissector plugin with the plugin system."]
     pub fn proto_register_plugin(plugin: *const proto_plugin);
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Create a subtree under an existing item.\n@param pi the parent item of the new subtree\n@param idx one of the ett_ array elements registered with proto_register_subtree_array()\n@return the new subtree"]
     pub fn proto_item_add_subtree(pi: *mut proto_item, idx: gint) -> *mut proto_tree;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Get an existing subtree under an item.\n@param pi the parent item of the subtree\n@return the subtree or NULL"]
     pub fn proto_item_get_subtree(pi: *mut proto_item) -> *mut proto_tree;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Get the parent of a subtree item.\n@param pi the child item in the subtree\n@return parent item or NULL"]
     pub fn proto_item_get_parent(pi: *const proto_item) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Get Nth generation parent item.\n@param pi the child item in the subtree\n@param gen the generation to get (using 1 here is the same as using proto_item_get_parent())\n@return parent item"]
     pub fn proto_item_get_parent_nth(
         pi: *mut proto_item,
-        gen: ::std::os::raw::c_int,
+        r#gen: ::std::os::raw::c_int,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Replace text of item after it already has been created.\n@param pi the item to set the text\n@param format printf like format string\n@param ... printf like parameters"]
     pub fn proto_item_set_text(pi: *mut proto_item, format: *const ::std::os::raw::c_char, ...);
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Append to text of item after it has already been created.\n@param pi the item to append the text to\n@param format printf like format string\n@param ... printf like parameters"]
     pub fn proto_item_append_text(pi: *mut proto_item, format: *const ::std::os::raw::c_char, ...);
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Prepend to text of item after it has already been created.\n@param pi the item to prepend the text to\n@param format printf like format string\n@param ... printf like parameters"]
     pub fn proto_item_prepend_text(pi: *mut proto_item, format: *const ::std::os::raw::c_char, ...);
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Set proto_item's length inside tvb, after it has already been created.\n@param pi the item to set the length\n@param length the new length of the item"]
     pub fn proto_item_set_len(pi: *mut proto_item, length: gint);
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Sets the length of the item based on its start and on the specified\n offset, which is the offset past the end of the item; as the start\n in the item is relative to the beginning of the data source tvbuff,\n we need to pass in a tvbuff.\n\n Given an item created as:\n      ti = proto_tree_add_item(*, *, tvb, offset, -1, *);\n then\n      proto_item_set_end(ti, tvb, end);\n is equivalent to\n      proto_item_set_len(ti, end - offset);\n\n@param pi the item to set the length\n@param tvb end is relative to this tvbuff\n@param end this end offset is relative to the beginning of tvb\n@todo make usage clearer, I don't understand it!"]
     pub fn proto_item_set_end(pi: *mut proto_item, tvb: *mut tvbuff_t, end: gint);
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Get length of a proto_item. Useful after using proto_tree_add_item()\n to add a variable-length field (e.g., FT_UINT_STRING).\n@param pi the item to get the length from\n@return the current length"]
     pub fn proto_item_get_len(pi: *const proto_item) -> ::std::os::raw::c_int;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Set the bit offset and length for the specified proto_item.\n @param ti The item to set.\n @param bits_offset The number of bits from the beginning of the field.\n @param bits_len The new length in bits."]
     pub fn proto_item_set_bits_offset_len(
         ti: *mut proto_item,
@@ -993,49 +1006,49 @@ extern "C" {
         bits_len: ::std::os::raw::c_int,
     );
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Get the display representation of a proto_item.\n Can be used, for example, to append that to the parent item of\n that item.\n@param scope the wmem scope to use to allocate the string\n@param pi the item from which to get the display representation\n@return the display representation"]
     pub fn proto_item_get_display_repr(
         scope: *mut wmem_allocator_t,
         pi: *mut proto_item,
     ) -> *mut ::std::os::raw::c_char;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Creates a new proto_tree root.\n@return the new tree root"]
     pub fn proto_tree_create_root(pinfo: *mut _packet_info) -> *mut proto_tree;
 }
-extern "C" {
+unsafe extern "C" {
     pub fn proto_tree_reset(tree: *mut proto_tree);
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Clear memory for entry proto_tree. Clears proto_tree struct also.\n@param tree the tree to free"]
     pub fn proto_tree_free(tree: *mut proto_tree);
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Set the tree visible or invisible.\nIs the parsing being done for a visible proto_tree or an invisible one?\nBy setting this correctly, the proto_tree creation is sped up by not\nhaving to call vsnprintf and copy strings around.\n@param tree the tree to be set\n@param visible ... or not\n@return the old value"]
     pub fn proto_tree_set_visible(tree: *mut proto_tree, visible: gboolean) -> gboolean;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Indicate whether we should fake protocols during dissection (default = TRUE)\n@param tree the tree to be set\n@param fake_protocols TRUE if we should fake protocols"]
     pub fn proto_tree_set_fake_protocols(tree: *mut proto_tree, fake_protocols: gboolean);
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Mark a field/protocol ID as \"interesting\".\n@param tree the tree to be set (currently ignored)\n@param hfid the interesting field id\n@todo what *does* interesting mean?"]
     pub fn proto_tree_prime_with_hfid(tree: *mut proto_tree, hfid: ::std::os::raw::c_int);
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Get a parent item of a subtree.\n@param tree the tree to get the parent from\n@return parent item"]
     pub fn proto_tree_get_parent(tree: *mut proto_tree) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Get the parent tree of a subtree.\n@param tree the tree to get the parent from\n@return parent tree"]
     pub fn proto_tree_get_parent_tree(tree: *mut proto_tree) -> *mut proto_tree;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Get the root tree from any subtree.\n@param tree the tree to get the root from\n@return root tree"]
     pub fn proto_tree_get_root(tree: *mut proto_tree) -> *mut proto_tree;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Move an existing item behind another existing item.\n@param tree the tree to which both items belong\n@param fixed_item the item which keeps its position\n@param item_to_move the item which will be moved"]
     pub fn proto_tree_move_item(
         tree: *mut proto_tree,
@@ -1043,7 +1056,7 @@ extern "C" {
         item_to_move: *mut proto_item,
     );
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Set start and length of an appendix for a proto_tree.\n@param tree the tree to set the appendix start and length\n@param tvb the tv buffer of the current data\n@param start the start offset of the appendix\n@param length the length of the appendix"]
     pub fn proto_tree_set_appendix(
         tree: *mut proto_tree,
@@ -1052,7 +1065,7 @@ extern "C" {
         length: gint,
     );
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add an item to a proto_tree, using the text label registered to that item.\nThe item is extracted from the tvbuff handed to it.\n@param tree the tree to append this item to\n@param hfinfo field\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param encoding data encoding\n@return the newly created item"]
     pub fn proto_tree_add_item_new(
         tree: *mut proto_tree,
@@ -1063,7 +1076,7 @@ extern "C" {
         encoding: guint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     pub fn proto_tree_add_item(
         tree: *mut proto_tree,
         hfindex: ::std::os::raw::c_int,
@@ -1073,7 +1086,7 @@ extern "C" {
         encoding: guint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add an item to a proto_tree, using the text label registered to that item.\nThe item is extracted from the tvbuff handed to it.\n\nReturn the length of the item through the pointer.\n@param tree the tree to append this item to\n@param hfinfo field\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param encoding data encoding\n@param[out] lenretval points to a gint that will be set to the item length\n@return the newly created item, and *lenretval is set to the item length"]
     pub fn proto_tree_add_item_new_ret_length(
         tree: *mut proto_tree,
@@ -1085,7 +1098,7 @@ extern "C" {
         lenretval: *mut gint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     pub fn proto_tree_add_item_ret_length(
         tree: *mut proto_tree,
         hfindex: ::std::os::raw::c_int,
@@ -1096,7 +1109,7 @@ extern "C" {
         lenretval: *mut gint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add an integer data item to a proto_tree, using the text label registered to that item.\nThe item is extracted from the tvbuff handed to it, and the retrieved\nvalue is also set to *retval so the caller gets it back for other uses.\n\nThis function retrieves the value even if the passed-in tree param is NULL,\nso that it can be used by dissectors at all times to both get the value\nand set the tree item to it.\n\nLike other proto_tree_add functions, if there is a tree and the value cannot\nbe decoded from the tvbuff, then an expert info error is reported.\n\nThis function accepts ENC_LITTLE_ENDIAN and ENC_BIG_ENDIAN for native number\nencoding in the tvbuff\n\nThe length argument must\nbe set to the appropriate size of the native type as in other proto_add routines.\n\nIntegers of 8, 16, 24 and 32 bits can be retrieved with the _ret_int and\nret_uint functions; integers of 40, 48, 56, and 64 bits can be retrieved\nwith the _ret_uint64 function; Boolean values of 8, 16, 24, 32, 40, 48,\n56, and 64 bits can be retrieved with the _ret_boolean function.\n\n@param tree the tree to append this item to\n@param hfindex field\n@param tvb the tv buffer of the current data\n@param start start of data in tvb (cannot be negative)\n@param length length of data in tvb (for strings can be -1 for remaining)\n@param encoding data encoding (e.g, ENC_LITTLE_ENDIAN, ENC_BIG_ENDIAN, ENC_ASCII|ENC_STRING, etc.)\n@param[out] retval points to a gint32 or guint32 which will be set to the value\n@return the newly created item, and *retval is set to the decoded value masked/shifted according to bitmask"]
     pub fn proto_tree_add_item_ret_int(
         tree: *mut proto_tree,
@@ -1108,7 +1121,7 @@ extern "C" {
         retval: *mut gint32,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     pub fn proto_tree_add_item_ret_int64(
         tree: *mut proto_tree,
         hfindex: ::std::os::raw::c_int,
@@ -1119,7 +1132,7 @@ extern "C" {
         retval: *mut gint64,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     pub fn proto_tree_add_item_ret_uint(
         tree: *mut proto_tree,
         hfindex: ::std::os::raw::c_int,
@@ -1130,7 +1143,7 @@ extern "C" {
         retval: *mut guint32,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     pub fn proto_tree_add_item_ret_uint64(
         tree: *mut proto_tree,
         hfindex: ::std::os::raw::c_int,
@@ -1141,7 +1154,7 @@ extern "C" {
         retval: *mut guint64,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     pub fn proto_tree_add_item_ret_varint(
         tree: *mut proto_tree,
         hfindex: ::std::os::raw::c_int,
@@ -1153,7 +1166,7 @@ extern "C" {
         lenretval: *mut gint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     pub fn proto_tree_add_item_ret_boolean(
         tree: *mut proto_tree,
         hfindex: ::std::os::raw::c_int,
@@ -1164,7 +1177,7 @@ extern "C" {
         retval: *mut gboolean,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     pub fn proto_tree_add_item_ret_ipv4(
         tree: *mut proto_tree,
         hfindex: ::std::os::raw::c_int,
@@ -1175,7 +1188,7 @@ extern "C" {
         retval: *mut ws_in4_addr,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " @brief Parse an ipv6 address from the buffer and add it to the tree,\n writing the value to the pointer specified by the caller. The pointer\n must not be null.\n\n @param tree the tree\n @param hfindex the field\n @param tvb the tv buffer\n @param start the start index of data in tvb\n @param length the length of data. calls REPORT_DISSECTOR_BUG if not equal to FT_IPv6_LEN\n @param encoding encodings not yet supported. calls REPORT_DISSECTOR_BUG if not equal to 0\n @param retval where the address should be written, must not be null\n @return the newly created item"]
     pub fn proto_tree_add_item_ret_ipv6(
         tree: *mut proto_tree,
@@ -1187,7 +1200,7 @@ extern "C" {
         retval: *mut ws_in6_addr,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " @brief Parse an ethernet address from the buffer and add it to the tree,\n writing the value to the pointer specified by the caller. The pointer\n must not be null.\n\n @param tree the tree\n @param hfindex the field\n @param tvb the tv buffer\n @param start the start index of data in tvb\n @param length the length of data. calls REPORT_DISSECTOR_BUG if not equal to FT_ETHER_LEN\n @param encoding encodings not yet supported. calls REPORT_DISSECTOR_BUG if not equal to 0\n @param retval a buffer of at least FT_ETHER_LEN bytes for the address, must not be null\n @return the newly created item"]
     pub fn proto_tree_add_item_ret_ether(
         tree: *mut proto_tree,
@@ -1199,7 +1212,7 @@ extern "C" {
         retval: *mut guint8,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " @brief Parse a float from the buffer and add it to the tree,\n returning the item added and the parsed value via retval.\n\n @param tree the tree\n @param hfindex the field\n @param tvb the tv buffer\n @param start start index of data in tvb\n @param length the length of data. calls REPORT_DISSECTOR_BUG if not equal to 4\n @param encoding ENC_LITTLE_ENDIAN or ENC_BIG_ENDIAN\n @param[out] retval for the decoded value\n @return the newly created item"]
     pub fn proto_tree_add_item_ret_float(
         tree: *mut proto_tree,
@@ -1211,7 +1224,7 @@ extern "C" {
         retval: *mut gfloat,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " @brief Parse a double from the buffer and add it to the tree,\n returning the item added and the parsed value via retval\n\n @param tree the tree\n @param hfindex the field\n @param tvb the tv buffer\n @param start start index of data in tvb\n @param length length of data. calls REPORT_DISSECTOR_BUG if not equal to 8\n @param encoding ENC_LITTLE_ENDIAN or ENC_BIG_ENDIAN\n @param[out] retval for the decoded value\n @return the newly created item and retval is set to the decoded value"]
     pub fn proto_tree_add_item_ret_double(
         tree: *mut proto_tree,
@@ -1223,7 +1236,7 @@ extern "C" {
         retval: *mut gdouble,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add an string item to a proto_tree, using the text label registered to\nthat item.\n\nThe item is extracted from the tvbuff handed to it, and the retrieved\nvalue and its length are returned through pointers so the caller can use\nthem.  The value is allocated using the wmem scope passed in.\n\nThis function retrieves the value and length even if the passed-in tree\nparam is NULL, so that then can be used by dissectors at all times to\nboth get the value and set the tree item to it.\n\nLike other proto_tree_add functions, if there is a tree and the value cannot\nbe decoded from the tvbuff, then an expert info error is reported.\n\nThis function accepts string encodings.\n\n@param scope the wmem scope to use to allocate the string\n@param tree the tree to append this item to\n@param hfindex field\n@param tvb the tv buffer of the current data\n@param start start of data in tvb (cannot be negative)\n@param length length of data in tvb (for strings can be -1 for remaining)\n@param encoding data encoding (e.g, ENC_ASCII, ENC_UTF_8, etc.)\n@param[out] retval points to a guint8 * that will be set to point to the\nstring value\n@param[out] lenretval points to a gint that will be set to the item length\n@return the newly created item, *retval is set to the decoded value,\nand *lenretval is set to the item length"]
     pub fn proto_tree_add_item_ret_string_and_length(
         tree: *mut proto_tree,
@@ -1237,7 +1250,7 @@ extern "C" {
         lenretval: *mut gint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add an string item to a proto_tree, using the text label registered to\nthat item.\n\nThe item is extracted from the tvbuff handed to it, and the retrieved\nvalue is returned through a pointer so the caller can use it.  The value\nis allocated using the wmem scope passed in.\n\nThis function retrieves the value even if the passed-in tree param is NULL,\nso that it can be used by dissectors at all times to both get the value\nand set the tree item to it.\n\nLike other proto_tree_add functions, if there is a tree and the value cannot\nbe decoded from the tvbuff, then an expert info error is reported.\n\nThis function accepts string encodings.\n\n@param scope the wmem scope to use to allocate the string\n@param tree the tree to append this item to\n@param hfindex field\n@param tvb the tv buffer of the current data\n@param start start of data in tvb (cannot be negative)\n@param length length of data in tvb (for strings can be -1 for remaining)\n@param encoding data encoding (e.g, ENC_ASCII, ENC_UTF_8, etc.)\n@param[out] retval points to a guint8 * that will be set to point to the\nstring value\n@return the newly created item, and *retval is set to the decoded value"]
     pub fn proto_tree_add_item_ret_string(
         tree: *mut proto_tree,
@@ -1250,7 +1263,7 @@ extern "C" {
         retval: *mut *const guint8,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add an string or byte array item to a proto_tree, using the\ntext label registered to that item.\n\nThis provides a string that is a display representation of the value,\nand the length of the item, similar to what\nproto_tree_add_item_ret_string_and_length() does.\n\n@param scope the wmem scope to use to allocate the string\n@param tree the tree to append this item to\n@param hfindex field\n@param tvb the tv buffer of the current data\n@param start start of data in tvb (cannot be negative)\n@param length length of data in tvb (for strings can be -1 for remaining)\n@param encoding data encoding (e.g, ENC_ASCII, ENC_UTF_8, etc.)\n@param[out] retval points to a guint8 * that will be set to point to the\nstring value\n@param[out] lenretval points to a gint that will be set to the item length\n@return the newly created item, *retval is set to the display string,\nand *lenretval is set to the item length"]
     pub fn proto_tree_add_item_ret_display_string_and_length(
         tree: *mut proto_tree,
@@ -1264,7 +1277,7 @@ extern "C" {
         lenretval: *mut gint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add an string or byte array item to a proto_tree, using the\ntext label registered to that item.\n\nThis provides a string that is a display representation of the value,\nsimilar to what proto_tree_add_item_ret_string() does.\n\n@param tree the tree to append this item to\n@param hfindex field\n@param tvb the tv buffer of the current data\n@param start start of data in tvb (cannot be negative)\n@param length length of data in tvb (for strings can be -1 for remaining)\n@param encoding data encoding (e.g, ENC_ASCII, ENC_UTF_8, etc.)\n@param scope the wmem scope to use to allocate the string\n@param[out] retval points to a guint8 * that will be set to point to the\nstring value\n@return the newly created item, *retval is set to the display string"]
     pub fn proto_tree_add_item_ret_display_string(
         tree: *mut proto_tree,
@@ -1277,7 +1290,7 @@ extern "C" {
         retval: *mut *mut ::std::os::raw::c_char,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a time item to a proto_tree, using thetext label registered to that item.\n\nThis provides a string that is a display representation of the time value\n\n@param tree the tree to append this item to\n@param hfindex field\n@param tvb the tv buffer of the current data\n@param start start of data in tvb (cannot be negative)\n@param length length of data in tvb (for strings can be -1 for remaining)\n@param encoding data encoding (e.g, ENC_ASCII, ENC_UTF_8, etc.)\n@param scope the wmem scope to use to allocate the string\n@param[out] retval points to a guint8 * that will be set to point to the\nstring value\n@return the newly created item, *retval is set to the display string"]
     pub fn proto_tree_add_item_ret_time_string(
         tree: *mut proto_tree,
@@ -1290,7 +1303,7 @@ extern "C" {
         retval: *mut *mut ::std::os::raw::c_char,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " (INTERNAL USE ONLY) Add a text-only node to a proto_tree.\n@param tree the tree to append this item to\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_text_internal(
         tree: *mut proto_tree,
@@ -1301,7 +1314,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " (INTERNAL USE ONLY) Add a text-only node to a proto_tree using a variable argument list.\n@param tree the tree to append this item to\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param format printf like format string\n@param ap variable argument list\n@return the newly created item"]
     pub fn proto_tree_add_text_valist_internal(
         tree: *mut proto_tree,
@@ -1312,7 +1325,7 @@ extern "C" {
         ap: *mut __va_list_tag,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a text-only node that creates a subtree underneath.\n@param tree the tree to append this item to\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param idx one of the ett_ array elements registered with proto_register_subtree_array()\n@param tree_item item returned with tree creation. Can be NULL if going to be unused\n@param text label for the tree\n@return the newly created tree"]
     pub fn proto_tree_add_subtree(
         tree: *mut proto_tree,
@@ -1324,7 +1337,7 @@ extern "C" {
         text: *const ::std::os::raw::c_char,
     ) -> *mut proto_tree;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a text-only node that creates a subtree underneath.\n@param tree the tree to append this item to\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param idx one of the ett_ array elements registered with proto_register_subtree_array()\n@param tree_item item returned with tree creation. Can be NULL if going to be unused\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created tree"]
     pub fn proto_tree_add_subtree_format(
         tree: *mut proto_tree,
@@ -1337,7 +1350,7 @@ extern "C" {
         ...
     ) -> *mut proto_tree;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a text-only node to a proto_tree with tvb_format_text() string."]
     pub fn proto_tree_add_format_text(
         tree: *mut proto_tree,
@@ -1346,7 +1359,7 @@ extern "C" {
         length: gint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a text-only node to a proto_tree with tvb_format_text_wsp() string."]
     pub fn proto_tree_add_format_wsp_text(
         tree: *mut proto_tree,
@@ -1355,7 +1368,7 @@ extern "C" {
         length: gint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a FT_NONE field to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_none_format(
         tree: *mut proto_tree,
@@ -1367,7 +1380,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a FT_PROTOCOL to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_protocol_format(
         tree: *mut proto_tree,
@@ -1379,7 +1392,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a FT_BYTES to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param start_ptr pointer to the data to display\n@return the newly created item"]
     pub fn proto_tree_add_bytes(
         tree: *mut proto_tree,
@@ -1390,7 +1403,7 @@ extern "C" {
         start_ptr: *const guint8,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a FT_BYTES to a proto_tree like proto_tree_add_bytes,\nbut used when the tvb data length does not match the bytes length.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param start_ptr pointer to the data to display\n@param ptr_length length of data in start_ptr\n@return the newly created item"]
     pub fn proto_tree_add_bytes_with_length(
         tree: *mut proto_tree,
@@ -1402,7 +1415,7 @@ extern "C" {
         ptr_length: gint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Get and add a byte-array-based FT_* to a proto_tree.\n\nSupported: FT_BYTES, FT_UINT_BYTES, FT_OID, FT_REL_OID, and FT_SYSTEM_ID.\n\nThe item is extracted from the tvbuff handed to it, based on the ENC_* passed\nin for the encoding, and the retrieved byte array is also set to *retval so the\ncaller gets it back for other uses.\n\nThis function retrieves the value even if the passed-in tree param is NULL,\nso that it can be used by dissectors at all times to both get the value\nand set the tree item to it.\n\nLike other proto_tree_add functions, if there is a tree and the value cannot\nbe decoded from the tvbuff, then an expert info error is reported. For string\nencoding, this means that a failure to decode the hex value from the string\nresults in an expert info error being added to the tree.\n\nIf encoding is string-based, it will convert using tvb_get_string_bytes(); see\nthat function's comments for details.\n\n@note The GByteArray retval must be pre-constructed using g_byte_array_new().\n\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param encoding data encoding (e.g, ENC_LITTLE_ENDIAN, or ENC_UTF_8|ENC_STR_HEX)\n@param[in,out] retval points to a GByteArray which will be set to the bytes from the Tvb.\n@param[in,out] endoff if not NULL, gets set to the character after those consumed.\n@param[in,out] err if not NULL, gets set to 0 if no failure, else the errno code (e.g., EINVAL).\n@return the newly created item, and retval is set to the decoded value"]
     pub fn proto_tree_add_bytes_item(
         tree: *mut proto_tree,
@@ -1416,7 +1429,7 @@ extern "C" {
         err: *mut gint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_BYTES to a proto_tree, with the format generating\nthe string for the value and with the field name being included\nautomatically.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param start_ptr pointer to the data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_bytes_format_value(
         tree: *mut proto_tree,
@@ -1429,7 +1442,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_BYTES to a proto_tree, with the format generating\nthe entire string for the entry, including any field name.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param start_ptr pointer to the data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_bytes_format(
         tree: *mut proto_tree,
@@ -1442,7 +1455,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a FT_ABSOLUTE_TIME or FT_RELATIVE_TIME to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value_ptr pointer to the data to display\n@return the newly created item"]
     pub fn proto_tree_add_time(
         tree: *mut proto_tree,
@@ -1453,7 +1466,7 @@ extern "C" {
         value_ptr: *const nstime_t,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Get and add a FT_ABSOLUTE_TIME or FT_RELATIVE_TIME to a proto_tree.\nThe item is extracted from the tvbuff handed to it, based on the ENC_* passed\nin for the encoding, and the retrieved value is also set to *retval so the\ncaller gets it back for other uses.\n\nThis function retrieves the value even if the passed-in tree param is NULL,\nso that it can be used by dissectors at all times to both get the value\nand set the tree item to it.\n\nLike other proto_tree_add functions, if there is a tree and the value cannot\nbe decoded from the tvbuff, then an expert info error is reported. For string\nencoding, this means that a failure to decode the time value from the string\nresults in an expert info error being added to the tree.\n\nIf encoding is string-based, it will convert using tvb_get_string_time(); see\nthat function's comments for details.\n\n@note The nstime_t *retval must be pre-allocated as a nstime_t.\n\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param encoding data encoding (e.g, ENC_LITTLE_ENDIAN, ENC_UTF_8|ENC_ISO_8601_DATE_TIME, etc.)\n@param[in,out] retval points to a nstime_t which will be set to the value\n@param[in,out] endoff if not NULL, gets set to the character after those consumed.\n@param[in,out] err if not NULL, gets set to 0 if no failure, else EINVAL.\n@return the newly created item, and retval is set to the decoded value"]
     pub fn proto_tree_add_time_item(
         tree: *mut proto_tree,
@@ -1467,7 +1480,7 @@ extern "C" {
         err: *mut gint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_ABSOLUTE_TIME or FT_RELATIVE_TIME to a proto_tree, with\nthe format generating the string for the value and with the field name\nbeing included automatically.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value_ptr pointer to the data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_time_format_value(
         tree: *mut proto_tree,
@@ -1480,7 +1493,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_ABSOLUTE_TIME or FT_RELATIVE_TIME to a proto_tree, with\nthe format generating the entire string for the entry, including any field\nname.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value_ptr pointer to the data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_time_format(
         tree: *mut proto_tree,
@@ -1493,7 +1506,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a FT_IPXNET to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@return the newly created item"]
     pub fn proto_tree_add_ipxnet(
         tree: *mut proto_tree,
@@ -1504,7 +1517,7 @@ extern "C" {
         value: guint32,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_IPXNET to a proto_tree, with the format generating\nthe string for the value and with the field name being included\nautomatically.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_ipxnet_format_value(
         tree: *mut proto_tree,
@@ -1517,7 +1530,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_IPXNET to a proto_tree, with the format generating\nthe entire string for the entry, including any field name.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_ipxnet_format(
         tree: *mut proto_tree,
@@ -1530,7 +1543,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a FT_IPv4 to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@return the newly created item"]
     pub fn proto_tree_add_ipv4(
         tree: *mut proto_tree,
@@ -1541,7 +1554,7 @@ extern "C" {
         value: ws_in4_addr,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_IPv4 to a proto_tree, with the format generating\nthe string for the value and with the field name being included\nautomatically.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_ipv4_format_value(
         tree: *mut proto_tree,
@@ -1554,7 +1567,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_IPv4 to a proto_tree, with the format generating\nthe entire string for the entry, including any field name.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_ipv4_format(
         tree: *mut proto_tree,
@@ -1567,7 +1580,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a FT_IPv6 to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value_ptr data to display\n@return the newly created item"]
     pub fn proto_tree_add_ipv6(
         tree: *mut proto_tree,
@@ -1578,7 +1591,7 @@ extern "C" {
         value_ptr: *const ws_in6_addr,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_IPv6 to a proto_tree, with the format generating\nthe string for the value and with the field name being included\nautomatically.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value_ptr data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_ipv6_format_value(
         tree: *mut proto_tree,
@@ -1591,7 +1604,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_IPv6 to a proto_tree, with the format generating\nthe entire string for the entry, including any field name.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value_ptr data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_ipv6_format(
         tree: *mut proto_tree,
@@ -1604,7 +1617,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a FT_ETHER to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@return the newly created item"]
     pub fn proto_tree_add_ether(
         tree: *mut proto_tree,
@@ -1615,7 +1628,7 @@ extern "C" {
         value: *const guint8,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_ETHER to a proto_tree, with the format generating\nthe string for the value and with the field name being included\nautomatically.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_ether_format_value(
         tree: *mut proto_tree,
@@ -1628,7 +1641,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_ETHER to a proto_tree, with the format generating\nthe entire string for the entry, including any field name.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_ether_format(
         tree: *mut proto_tree,
@@ -1641,7 +1654,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a FT_GUID to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value_ptr data to display\n@return the newly created item"]
     pub fn proto_tree_add_guid(
         tree: *mut proto_tree,
@@ -1652,7 +1665,7 @@ extern "C" {
         value_ptr: *const e_guid_t,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_GUID to a proto_tree, with the format generating\nthe string for the value and with the field name being included\nautomatically.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value_ptr data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_guid_format_value(
         tree: *mut proto_tree,
@@ -1665,7 +1678,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_GUID to a proto_tree, with the format generating\nthe entire string for the entry, including any field name.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value_ptr data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_guid_format(
         tree: *mut proto_tree,
@@ -1678,7 +1691,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a FT_OID to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value_ptr data to display\n@return the newly created item"]
     pub fn proto_tree_add_oid(
         tree: *mut proto_tree,
@@ -1689,7 +1702,7 @@ extern "C" {
         value_ptr: *const guint8,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_OID to a proto_tree, with the format generating\nthe string for the value and with the field name being included\nautomatically.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value_ptr data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_oid_format_value(
         tree: *mut proto_tree,
@@ -1702,7 +1715,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_OID to a proto_tree, with the format generating\nthe entire string for the entry, including any field name.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value_ptr data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_oid_format(
         tree: *mut proto_tree,
@@ -1715,7 +1728,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add an FT_STRING, FT_STRINGZ, FT_STRINGZPAD, or FT_STRINGZTRUNC to a\nproto_tree. The value passed in should be a UTF-8 encoded null terminated\nstring, such as produced by tvb_get_string_enc(), regardless of the original\npacket data.\n\nThis function is used to add a custom string *value* to the protocol tree.\nDo not format the string value for display, for example by using format_text().\nThe input string represents packet data, not a display label. Formatting\nlabels is a concern of the UI. Doing that here would change the meaning of the packet\ndata, restrict the options for formatting later and make display filtering unintuitive\nfor whitespace and other special characters.\n\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@return the newly created item"]
     pub fn proto_tree_add_string(
         tree: *mut proto_tree,
@@ -1726,7 +1739,7 @@ extern "C" {
         value: *const ::std::os::raw::c_char,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_STRING, FT_STRINGZ, FT_STRINGZPAD, or FT_STRINGZTRUNC\nto a proto_tree, with the format generating the string for the value\nand with the field name being included automatically.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_string_format_value(
         tree: *mut proto_tree,
@@ -1739,7 +1752,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_STRING, FT_STRINGZ, FT_STRINGZPAD, or FT_STRINGZTRUNC\nto a proto_tree, with the format generating the entire string for the\nentry, including any field name.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_string_format(
         tree: *mut proto_tree,
@@ -1752,7 +1765,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a FT_BOOLEAN to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@return the newly created item"]
     pub fn proto_tree_add_boolean(
         tree: *mut proto_tree,
@@ -1763,7 +1776,7 @@ extern "C" {
         value: guint32,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_BOOLEAN to a proto_tree, with the format generating\nthe string for the value and with the field name being included\nautomatically.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_boolean_format_value(
         tree: *mut proto_tree,
@@ -1776,7 +1789,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_BOOLEAN to a proto_tree, with the format generating\nthe entire string for the entry, including any field name.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_boolean_format(
         tree: *mut proto_tree,
@@ -1789,7 +1802,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a FT_FLOAT to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@return the newly created item"]
     pub fn proto_tree_add_float(
         tree: *mut proto_tree,
@@ -1800,7 +1813,7 @@ extern "C" {
         value: f32,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_FLOAT to a proto_tree, with the format generating\nthe string for the value and with the field name being included\nautomatically.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_float_format_value(
         tree: *mut proto_tree,
@@ -1813,7 +1826,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_FLOAT to a proto_tree, with the format generating\nthe entire string for the entry, including any field name.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_float_format(
         tree: *mut proto_tree,
@@ -1826,7 +1839,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a FT_DOUBLE to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@return the newly created item"]
     pub fn proto_tree_add_double(
         tree: *mut proto_tree,
@@ -1837,7 +1850,7 @@ extern "C" {
         value: f64,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_DOUBLE to a proto_tree, with the format generating\nthe string for the value and with the field name being included\nautomatically.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_double_format_value(
         tree: *mut proto_tree,
@@ -1850,7 +1863,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_DOUBLE to a proto_tree, with the format generating\nthe entire string for the entry, including any field name.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_double_format(
         tree: *mut proto_tree,
@@ -1863,7 +1876,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add one of FT_UINT8, FT_UINT16, FT_UINT24 or FT_UINT32 to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@return the newly created item"]
     pub fn proto_tree_add_uint(
         tree: *mut proto_tree,
@@ -1874,7 +1887,7 @@ extern "C" {
         value: guint32,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_UINT8, FT_UINT16, FT_UINT24 or FT_UINT32 to a proto_tree,\nwith the format generating the string for the value and with the field\nname being included automatically.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_uint_format_value(
         tree: *mut proto_tree,
@@ -1887,7 +1900,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_UINT8, FT_UINT16, FT_UINT24 or FT_UINT32 to a proto_tree,\nwith the format generating the entire string for the entry, including any\nfield name.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_uint_format(
         tree: *mut proto_tree,
@@ -1900,7 +1913,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add an FT_UINT64 to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@return the newly created item"]
     pub fn proto_tree_add_uint64(
         tree: *mut proto_tree,
@@ -1911,7 +1924,7 @@ extern "C" {
         value: guint64,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_UINT64 to a proto_tree, with the format generating\nthe string for the value and with the field name being included\nautomatically.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_uint64_format_value(
         tree: *mut proto_tree,
@@ -1924,7 +1937,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_UINT64 to a proto_tree, with the format generating\nthe entire string for the entry, including any field name.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_uint64_format(
         tree: *mut proto_tree,
@@ -1937,7 +1950,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add one of FT_INT8, FT_INT16, FT_INT24 or FT_INT32 to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@return the newly created item"]
     pub fn proto_tree_add_int(
         tree: *mut proto_tree,
@@ -1948,7 +1961,7 @@ extern "C" {
         value: gint32,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_INT8, FT_INT16, FT_INT24 or FT_INT32 to a proto_tree,\nwith the format generating the string for the value and with the field\nname being included automatically.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_int_format_value(
         tree: *mut proto_tree,
@@ -1961,7 +1974,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_INT8, FT_INT16, FT_INT24 or FT_INT32 to a proto_tree,\nwith the format generating the entire string for the entry, including\nany field name.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_int_format(
         tree: *mut proto_tree,
@@ -1974,7 +1987,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add an FT_INT64 to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@return the newly created item"]
     pub fn proto_tree_add_int64(
         tree: *mut proto_tree,
@@ -1985,7 +1998,7 @@ extern "C" {
         value: gint64,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_INT64 to a proto_tree, with the format generating\nthe string for the value and with the field name being included\nautomatically.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_int64_format_value(
         tree: *mut proto_tree,
@@ -1998,7 +2011,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_INT64 to a proto_tree, with the format generating\nthe entire string for the entry, including any field name.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_int64_format(
         tree: *mut proto_tree,
@@ -2011,7 +2024,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a FT_EUI64 to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@return the newly created item"]
     pub fn proto_tree_add_eui64(
         tree: *mut proto_tree,
@@ -2022,7 +2035,7 @@ extern "C" {
         value: guint64,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_EUI64 to a proto_tree, with the format generating\nthe string for the value and with the field name being included\nautomatically.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_eui64_format_value(
         tree: *mut proto_tree,
@@ -2035,7 +2048,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a formatted FT_EUI64 to a proto_tree, with the format generating\nthe entire string for the entry, including any field name.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param start start of data in tvb\n@param length length of data in tvb\n@param value data to display\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_eui64_format(
         tree: *mut proto_tree,
@@ -2048,7 +2061,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Useful for quick debugging. Also sends string to STDOUT, so don't\nleave call to this function in production code.\n@param tree the tree to append the text to\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_debug_text(
         tree: *mut proto_tree,
@@ -2056,11 +2069,11 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Fill given label_str with a simple string representation of field.\n@param finfo the item to get the info from\n@param label_str the string to fill\n@todo think about changing the parameter profile"]
     pub fn proto_item_fill_label(finfo: *mut field_info, label_str: *mut gchar);
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Fill the given display_label_str with the string representation of a field\n formatted according to its type and field display specifier.\n Used to display custom columns and packet diagram values.\n@param fi The item to get the info from\n@param display_label_str The string to fill\n@return The length of the label excluding the terminating '\\0'."]
     pub fn proto_item_fill_display_label(
         fi: *mut field_info,
@@ -2068,7 +2081,7 @@ extern "C" {
         label_str_size: ::std::os::raw::c_int,
     ) -> ::std::os::raw::c_int;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Register a new protocol.\n@param name the full name of the new protocol\n@param short_name abbreviated name of the new protocol\n@param filter_name protocol name used for a display filter string\n@return the new protocol handle"]
     pub fn proto_register_protocol(
         name: *const ::std::os::raw::c_char,
@@ -2076,7 +2089,7 @@ extern "C" {
         filter_name: *const ::std::os::raw::c_char,
     ) -> ::std::os::raw::c_int;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Register a \"helper\" protocol (pino - protocol in name only).\nThis is for dissectors that need distinguishing names and don't need the other\nfeatures (like enable/disable).  One use case is a protocol with multiple dissection\nfunctions in a single dissector table needing unique \"dissector names\" to remove\nconfusion with Decode As dialog.  Another use case is for a dissector table set\nup to handle TLVs within a single protocol (and allow \"external\" TLVs being\nregistered through the dissector table).\n@param name the full name of the new protocol\n@param short_name abbreviated name of the new protocol\n@param filter_name protocol name used for a display filter string\n@param parent_proto the \"real\" protocol for the helper.  The parent decides enable/disable\n@param field_type FT_PROTOCOL or FT_BYTES.  Allows removal of \"protocol highlighting\" (FT_BYTES)\nif pino is part of TLV.\n@return the new protocol handle"]
     pub fn proto_register_protocol_in_name_only(
         name: *const ::std::os::raw::c_char,
@@ -2086,7 +2099,7 @@ extern "C" {
         field_type: ftenum,
     ) -> ::std::os::raw::c_int;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Register a protocol alias.\nThis is for dissectors whose original name has changed, e.g. BOOTP to DHCP.\n@param proto_id protocol id returned by proto_register_protocol (0-indexed)\n@param alias_name alias for the protocol's filter name"]
     pub fn proto_register_alias(
         proto_id: ::std::os::raw::c_int,
@@ -2096,14 +2109,14 @@ extern "C" {
 #[doc = " This type of function can be registered to get called whenever\na given field was not found but a its prefix is matched;\nIt can be used to procrastinate the hf array registration.\n@param match  what's being matched"]
 pub type prefix_initializer_t =
     ::std::option::Option<unsafe extern "C" fn(match_: *const ::std::os::raw::c_char)>;
-extern "C" {
+unsafe extern "C" {
     #[doc = " Register a new prefix for delayed initialization of field arrays\nNote that the initializer function MAY NOT be called before the dissector\nis first called.  That is, dissectors using this function must be prepared\nto call the initializer before beginning dissection; they should do this by\ncalling proto_registrar_get_byname() on one of the dissector's field names.\n@param prefix the prefix for the new protocol\n@param initializer function that will initialize the field array for the given prefix"]
     pub fn proto_register_prefix(
         prefix: *const ::std::os::raw::c_char,
         initializer: prefix_initializer_t,
     );
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Register a header_field array.\n@param parent the protocol handle from proto_register_protocol()\n@param hf the hf_register_info array\n@param num_records the number of records in hf"]
     pub fn proto_register_field_array(
         parent: ::std::os::raw::c_int,
@@ -2111,14 +2124,14 @@ extern "C" {
         num_records: ::std::os::raw::c_int,
     );
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Register a protocol subtree (ett) array.\n@param indices array of ett indices\n@param num_indices the number of records in indices"]
     pub fn proto_register_subtree_array(
         indices: *const *mut gint,
         num_indices: ::std::os::raw::c_int,
     );
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " This function will dissect a sequence of bytes that describe a bitmask.\n@param tree the tree to append this item to\n@param tvb the tv buffer of the current data\n@param offset start of data in tvb\n@param hf_hdr an 8/16/24/32/40/48/56/64 bit integer that describes the\nbitmask to be dissected.\nThis field will form an expansion under which the individual fields\nof the bitmask are dissected and displayed.\nThis field must be of the type FT_[U]INT{8|16|24|32|40|48|56|64}.\n@param ett subtree index\n@param fields an array of pointers to int that lists all the fields of the\nbitmask. These fields can be either of the type FT_BOOLEAN for flags\nor another integer of the same type/size as hf_hdr with a mask specified.\nThis array is terminated by a NULL entry.\nFT_BOOLEAN bits that are set to 1 will have the name added to the expansion.\nFT_integer fields that have a value_string attached will have the\nmatched string displayed on the expansion line.\n@param encoding big or little endian byte representation (ENC_BIG_ENDIAN/ENC_LITTLE_ENDIAN/ENC_HOST_ENDIAN)\n@return the newly created item"]
     pub fn proto_tree_add_bitmask(
         tree: *mut proto_tree,
@@ -2130,7 +2143,7 @@ extern "C" {
         encoding: guint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " This function will dissect a sequence of bytes that describe a bitmask.\nThe value of the integer containing the bitmask is returned through\na pointer.\n@param tree the tree to append this item to\n@param tvb the tv buffer of the current data\n@param offset start of data in tvb\n@param hf_hdr an 8/16/24/32/40/48/56/64 bit integer that describes the\nbitmask to be dissected.\nThis field will form an expansion under which the individual fields\nof the bitmask are dissected and displayed.\nThis field must be of the type FT_[U]INT{8|16|24|32|40|48|56|64}.\n@param ett subtree index\n@param fields an array of pointers to int that lists all the fields of the\nbitmask. These fields can be either of the type FT_BOOLEAN for flags\nor another integer of the same type/size as hf_hdr with a mask specified.\nThis array is terminated by a NULL entry.\nFT_BOOLEAN bits that are set to 1 will have the name added to the expansion.\nFT_integer fields that have a value_string attached will have the\nmatched string displayed on the expansion line.\n@param encoding big or little endian byte representation (ENC_BIG_ENDIAN/ENC_LITTLE_ENDIAN/ENC_HOST_ENDIAN)\n@param[out] retval points to a guint64 which will be set\n@return the newly created item, and *retval is set to the decoded value masked/shifted according to bitmask"]
     pub fn proto_tree_add_bitmask_ret_uint64(
         tree: *mut proto_tree,
@@ -2143,7 +2156,7 @@ extern "C" {
         retval: *mut guint64,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " This function will dissect a sequence of bytes that describe a bitmask.\nThis has \"filterable\" bitmask header functionality of proto_tree_add_bitmask\nwith the ability to control what data is appended to the header like\nproto_tree_add_bitmask_text\n@param tree the tree to append this item to\n@param tvb the tv buffer of the current data\n@param offset start of data in tvb\n@param hf_hdr an 8/16/24/32/40/48/56/64 bit integer that describes the\nbitmask to be dissected.\nThis field will form an expansion under which the individual fields\nof the bitmask are dissected and displayed.\nThis field must be of the type FT_[U]INT{8|16|24|32|40|48|56|64}.\n@param ett subtree index\n@param fields an array of pointers to int that lists all the fields of the\nbitmask. These fields can be either of the type FT_BOOLEAN for flags\nor another integer of the same type/size as hf_hdr with a mask specified.\nThis array is terminated by a NULL entry.\nFT_BOOLEAN bits that are set to 1 will have the name added to the expansion.\nFT_integer fields that have a value_string attached will have the\nmatched string displayed on the expansion line.\n@param encoding big or little endian byte representation (ENC_BIG_ENDIAN/ENC_LITTLE_ENDIAN/ENC_HOST_ENDIAN)\n@param flags bitmask field using BMT_NO_* flags to determine behavior\n@return the newly created item"]
     pub fn proto_tree_add_bitmask_with_flags(
         tree: *mut proto_tree,
@@ -2156,7 +2169,7 @@ extern "C" {
         flags: ::std::os::raw::c_int,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " This function will dissect a sequence of bytes that describe a bitmask.\nThis has \"filterable\" bitmask header functionality of proto_tree_add_bitmask\nwith the ability to control what data is appended to the header like\nproto_tree_add_bitmask_text\nThe value of the integer containing the bitmask is returned through\na pointer.\n@param tree the tree to append this item to\n@param tvb the tv buffer of the current data\n@param offset start of data in tvb\n@param hf_hdr an 8/16/24/32/40/48/56/64 bit integer that describes the\nbitmask to be dissected.\nThis field will form an expansion under which the individual fields\nof the bitmask are dissected and displayed.\nThis field must be of the type FT_[U]INT{8|16|24|32|40|48|56|64}.\n@param ett subtree index\n@param fields an array of pointers to int that lists all the fields of the\nbitmask. These fields can be either of the type FT_BOOLEAN for flags\nor another integer of the same type/size as hf_hdr with a mask specified.\nThis array is terminated by a NULL entry.\nFT_BOOLEAN bits that are set to 1 will have the name added to the expansion.\nFT_integer fields that have a value_string attached will have the\nmatched string displayed on the expansion line.\n@param encoding big or little endian byte representation (ENC_BIG_ENDIAN/ENC_LITTLE_ENDIAN/ENC_HOST_ENDIAN)\n@param flags bitmask field using BMT_NO_* flags to determine behavior\n@param[out] retval points to a guint64 which will be set\n@return the newly created item, and *retval is set to the decoded value masked/shifted according to bitmask"]
     pub fn proto_tree_add_bitmask_with_flags_ret_uint64(
         tree: *mut proto_tree,
@@ -2170,7 +2183,7 @@ extern "C" {
         retval: *mut guint64,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " This function will dissect a value that describe a bitmask. Similar to proto_tree_add_bitmask(),\nbut with a passed in value (presumably because it can't be retrieved directly from tvb)\n@param tree the tree to append this item to\n@param tvb the tv buffer of the current data\n@param offset start of data in tvb\n@param hf_hdr an 8/16/24/32/64 bit integer that describes the bitmask to be dissected.\nThis field will form an expansion under which the individual fields of the\nbitmask is dissected and displayed.\nThis field must be of the type FT_[U]INT{8|16|24|32|64}.\n@param ett subtree index\n@param fields an array of pointers to int that lists all the fields of the\nbitmask. These fields can be either of the type FT_BOOLEAN for flags\nor another integer of the same type/size as hf_hdr with a mask specified.\nThis array is terminated by a NULL entry.\nFT_BOOLEAN bits that are set to 1 will have the name added to the expansion.\nFT_integer fields that have a value_string attached will have the\nmatched string displayed on the expansion line.\n@param value bitmask value\n@return the newly created item"]
     pub fn proto_tree_add_bitmask_value(
         tree: *mut proto_tree,
@@ -2182,7 +2195,7 @@ extern "C" {
         value: guint64,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " This function will dissect a value that describe a bitmask. Similar to proto_tree_add_bitmask(),\nbut with a passed in value (presumably because it can't be retrieved directly from tvb)\nThis has \"filterable\" bitmask header functionality of proto_tree_add_bitmask_value\nwith the ability to control what data is appended to the header like\nproto_tree_add_bitmask_text\n@param tree the tree to append this item to\n@param tvb the tv buffer of the current data\n@param offset start of data in tvb\n@param hf_hdr an 8/16/24/32/64 bit integer that describes the bitmask to be dissected.\nThis field will form an expansion under which the individual fields of the\nbitmask is dissected and displayed.\nThis field must be of the type FT_[U]INT{8|16|24|32|64}.\n@param ett subtree index\n@param fields an array of pointers to int that lists all the fields of the\nbitmask. These fields can be either of the type FT_BOOLEAN for flags\nor another integer of the same type/size as hf_hdr with a mask specified.\nThis array is terminated by a NULL entry.\nFT_BOOLEAN bits that are set to 1 will have the name added to the expansion.\nFT_integer fields that have a value_string attached will have the\nmatched string displayed on the expansion line.\n@param value bitmask value\n@param flags bitmask field using BMT_NO_* flags to determine behavior\n@return the newly created item"]
     pub fn proto_tree_add_bitmask_value_with_flags(
         tree: *mut proto_tree,
@@ -2195,7 +2208,7 @@ extern "C" {
         flags: ::std::os::raw::c_int,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " This function will dissect a sequence of bytes that describe a bitmask. Similar\nto proto_tree_add_bitmask(), but with no \"header\" item to group all of the fields\n@param tree the tree to append this item to\n@param tvb the tv buffer of the current data\n@param offset start of data in tvb\n@param len number of bytes of data\n@param fields an array of pointers to int that lists all the fields of the\nbitmask. These fields can be either of the type FT_BOOLEAN for flags\nor another integer of the same type/size as hf_hdr with a mask specified.\nThis array is terminated by a NULL entry.\nFT_BOOLEAN bits that are set to 1 will have the name added to the expansion.\nFT_integer fields that have a value_string attached will have the\nmatched string displayed on the expansion line.\n@param encoding big or little endian byte representation (ENC_BIG_ENDIAN/ENC_LITTLE_ENDIAN/ENC_HOST_ENDIAN)"]
     pub fn proto_tree_add_bitmask_list(
         tree: *mut proto_tree,
@@ -2206,7 +2219,7 @@ extern "C" {
         encoding: guint,
     );
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " This function will dissect a value that describe a bitmask. Similar to proto_tree_add_bitmask_list(),\nbut with a return value\n@param tree the tree to append this item to\n@param tvb the tv buffer of the current data\n@param offset start of data in tvb\n@param len number of bytes of data\n@param fields an array of pointers to int that lists all the fields of the\nbitmask. These fields can be either of the type FT_BOOLEAN for flags\nor another integer of the same type/size as hf_hdr with a mask specified.\nThis array is terminated by a NULL entry.\nFT_BOOLEAN bits that are set to 1 will have the name added to the expansion.\nFT_integer fields that have a value_string attached will have the\nmatched string displayed on the expansion line.\n@param encoding big or little endian byte representation (ENC_BIG_ENDIAN/ENC_LITTLE_ENDIAN/ENC_HOST_ENDIAN)\n@param retval if a pointer is passed here the value is returned."]
     pub fn proto_tree_add_bitmask_list_ret_uint64(
         tree: *mut proto_tree,
@@ -2218,7 +2231,7 @@ extern "C" {
         retval: *mut guint64,
     );
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " This function will dissect a value that describe a bitmask. Similar to proto_tree_add_bitmask_list(),\nbut with a passed in value (presumably because it can't be retrieved directly from tvb)\n@param tree the tree to append this item to\n@param tvb the tv buffer of the current data\n@param offset start of data in tvb\n@param len number of bytes of data\n@param fields an array of pointers to int that lists all the fields of the\nbitmask. These fields can be either of the type FT_BOOLEAN for flags\nor another integer of the same type/size as hf_hdr with a mask specified.\nThis array is terminated by a NULL entry.\nFT_BOOLEAN bits that are set to 1 will have the name added to the expansion.\nFT_integer fields that have a value_string attached will have the\nmatched string displayed on the expansion line.\n@param value bitmask value"]
     pub fn proto_tree_add_bitmask_list_value(
         tree: *mut proto_tree,
@@ -2229,7 +2242,7 @@ extern "C" {
         value: guint64,
     );
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " This function will dissect a sequence of bytes that describe a bitmask.\n@param tree the tree to append this item to\n@param tvb the tv buffer of the current data\n@param offset start of data in tvb\n@param len number of bytes of data\n@param hf_hdr an 8/16/24/32 bit integer that describes the bitmask to be dissected.\nThis field will form an expansion under which the individual fields of the\nbitmask are dissected and displayed.\nThis field must be of the type FT_[U]INT{8|16|24|32}.\n@param ett subtree index\n@param fields an array of pointers to int that lists all the fields of the\nbitmask. These fields can be either of the type FT_BOOLEAN for flags\nor another integer with a mask specified.\nThis array is terminated by a NULL entry.\nFT_BOOLEAN bits that are set to 1 will have the name added to the expansion.\nFT_integer fields that have a value_string attached will have the\nmatched string displayed on the expansion line.\n@param exp expert info field used when decodable_len < len.  This also means this function\nshould be called even when tree == NULL\n@param encoding big or little endian byte representation (ENC_BIG_ENDIAN/ENC_LITTLE_ENDIAN/ENC_HOST_ENDIAN)\n@return the newly created item"]
     pub fn proto_tree_add_bitmask_len(
         tree: *mut proto_tree,
@@ -2243,7 +2256,7 @@ extern "C" {
         encoding: guint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a text with a subtree of bitfields.\n@param tree the tree to append this item to\n@param tvb the tv buffer of the current data\n@param offset start of data in tvb\n@param len length of the field name\n@param name field name (NULL if bitfield contents should be used)\n@param fallback field name if none of bitfields were usable\n@param ett subtree index\n@param fields NULL-terminated array of bitfield indexes\n@param encoding big or little endian byte representation (ENC_BIG_ENDIAN/ENC_LITTLE_ENDIAN/ENC_HOST_ENDIAN)\n@param flags bitmask field\n@return the newly created item"]
     pub fn proto_tree_add_bitmask_text(
         tree: *mut proto_tree,
@@ -2258,7 +2271,7 @@ extern "C" {
         flags: ::std::os::raw::c_int,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add bits to a proto_tree, using the text label registered to that item.\nThe item is extracted from the tvbuff handed to it.\n@param tree the tree to append this item to\n@param hf_index field index. Fields for use with this function should have bitmask==0.\n@param tvb the tv buffer of the current data\n@param bit_offset start of data in tvb expressed in bits\n@param no_of_bits length of data in tvb expressed in bits\n@param encoding data encoding\n@return the newly created item"]
     pub fn proto_tree_add_bits_item(
         tree: *mut proto_tree,
@@ -2269,7 +2282,7 @@ extern "C" {
         encoding: guint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add bits to a proto_tree, using the text label registered to that item.\n  The item is extracted from the tvbuff handed to it as a set\n  of crumbs (segments) of contiguous bits, specified by an\n  array of crumb_spec elements.  The crumbs are assembled to\n  create the value.  There may be any number of crumbs\n  specifying up to a total of 64 bits which may occur anywhere\n  within the tvb. If the span of the crumbs within the tvb is 4\n  octets or less, a bitmap of the crumbs is produced.\n@param tree the tree to append this item to\n@param hf_index field index. Fields for use with this function should have bitmask==0.\n@param tvb the tv buffer of the current data\n@param bit_offset of the first crumb in tvb expressed in bits\n@param crumb_spec pointer to crumb_spec array\n@param return_value if a pointer is passed here the value is returned.\n@return the newly created item"]
     pub fn proto_tree_add_split_bits_item_ret_val(
         tree: *mut proto_tree,
@@ -2280,7 +2293,7 @@ extern "C" {
         return_value: *mut guint64,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add bitmap text for a split-bits crumb to a proto_tree,\n  using the text label registered to an item. The bitmap is\n  extracted from the tvbuff handed to it as a crumb (segment)\n  of contiguous bits, specified by one of an array of\n  crumb_spec elements. This function is normally called once\n  per crumb, after the call to\nproto_tree_add_split_bits_item_ret_val\n@param tree the tree to append this item to\n@param hf_index field index. Fields for use with this function should have bitmask==0.\n@param tvb the tv buffer of the current data\n@param bit_offset of the first crumb in tvb expressed in bits\n@param crumb_spec pointer to crumb_spec array\n@param crumb_index into the crumb_spec array for this crumb"]
     pub fn proto_tree_add_split_bits_crumb(
         tree: *mut proto_tree,
@@ -2291,7 +2304,7 @@ extern "C" {
         crumb_index: guint16,
     );
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add bits to a proto_tree, using the text label registered to that item.\nThe item is extracted from the tvbuff handed to it.\n@param tree the tree to append this item to\n@param hf_index field index. Fields for use with this function should have bitmask==0.\n@param tvb the tv buffer of the current data\n@param bit_offset start of data in tvb expressed in bits\n@param no_of_bits length of data in tvb expressed in bits\n@param return_value if a pointer is passed here the value is returned.\n@param encoding data encoding\n@return the newly created item"]
     pub fn proto_tree_add_bits_ret_val(
         tree: *mut proto_tree,
@@ -2303,7 +2316,7 @@ extern "C" {
         encoding: guint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add bits for a FT_UINT8, FT_UINT16, FT_UINT24 or FT_UINT32\nheader field to a proto_tree, with the format generating the\nstring for the value and with the field name being included automatically.\n@param tree the tree to append this item to\n@param hf_index field index\n@param tvb the tv buffer of the current data\n@param bit_offset start of data in tvb expressed in bits\n@param no_of_bits length of data in tvb expressed in bit\n@param value data to display\n@param encoding data encoding\n@param format printf like format string\n@return the newly created item"]
     pub fn proto_tree_add_uint_bits_format_value(
         tree: *mut proto_tree,
@@ -2317,7 +2330,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add bits for a FT_UINT8, FT_UINT16, FT_UINT24 or FT_UINT32\nheader field to a proto_tree, with the format generating the\nstring for the value and with the field name being included automatically.\n@param tree the tree to append this item to\n@param hf_index field index\n@param tvb the tv buffer of the current data\n@param bit_offset start of data in tvb expressed in bits\n@param no_of_bits length of data in tvb expressed in bit\n@param value data to display\n@param encoding data encoding\n@param format printf like format string\n@return the newly created item"]
     pub fn proto_tree_add_uint64_bits_format_value(
         tree: *mut proto_tree,
@@ -2331,7 +2344,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add bits for a FT_BOOLEAN header field to a proto_tree, with\nthe format generating the string for the value and with the field\nname being included automatically.\n@param tree the tree to append this item to\n@param hf_index field index\n@param tvb the tv buffer of the current data\n@param bit_offset start of data in tvb expressed in bits\n@param no_of_bits length of data in tvb expressed in bit\n@param value data to display\n@param encoding data encoding\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_boolean_bits_format_value(
         tree: *mut proto_tree,
@@ -2345,7 +2358,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add bits for a FT_BOOLEAN header field to a proto_tree, with\nthe format generating the string for the value and with the field\nname being included automatically.\n@param tree the tree to append this item to\n@param hf_index field index\n@param tvb the tv buffer of the current data\n@param bit_offset start of data in tvb expressed in bits\n@param no_of_bits length of data in tvb expressed in bit\n@param value data to display\n@param encoding data encoding\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_boolean_bits_format_value64(
         tree: *mut proto_tree,
@@ -2359,7 +2372,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add bits for a FT_INT8, FT_INT16, FT_INT24 or FT_INT32\nheader field to a proto_tree, with the format generating the\nstring for the value and with the field name being included automatically.\n@param tree the tree to append this item to\n@param hf_index field index\n@param tvb the tv buffer of the current data\n@param bit_offset start of data in tvb expressed in bits\n@param no_of_bits length of data in tvb expressed in bit\n@param value data to display\n@param encoding data encoding\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_int_bits_format_value(
         tree: *mut proto_tree,
@@ -2373,7 +2386,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add bits for a FT_INT8, FT_INT16, FT_INT24 or FT_INT32\nheader field to a proto_tree, with the format generating the\nstring for the value and with the field name being included automatically.\n@param tree the tree to append this item to\n@param hf_index field index\n@param tvb the tv buffer of the current data\n@param bit_offset start of data in tvb expressed in bits\n@param no_of_bits length of data in tvb expressed in bit\n@param value data to display\n@param encoding data encoding\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_int64_bits_format_value(
         tree: *mut proto_tree,
@@ -2387,7 +2400,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add bits for a FT_FLOAT header field to a proto_tree, with\nthe format generating the string for the value and with the field\nname being included automatically.\n@param tree the tree to append this item to\n@param hf_index field index\n@param tvb the tv buffer of the current data\n@param bit_offset start of data in tvb expressed in bits\n@param no_of_bits length of data in tvb expressed in bit\n@param value data to display\n@param encoding data encoding\n@param format printf like format string\n@param ... printf like parameters\n@return the newly created item"]
     pub fn proto_tree_add_float_bits_format_value(
         tree: *mut proto_tree,
@@ -2401,7 +2414,7 @@ extern "C" {
         ...
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a FT_STRING with ENC_3GPP_TS_23_038_7BITS_PACKED encoding to a\nproto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param bit_offset start of data in tvb expressed in bits\n@param no_of_chars number of 7bits characters to display\n@return the newly created item"]
     pub fn proto_tree_add_ts_23_038_7bits_packed_item(
         tree: *mut proto_tree,
@@ -2411,7 +2424,7 @@ extern "C" {
         no_of_chars: gint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a FT_STRING with ENC_ASCII_7BITS encoding to a proto_tree.\n@param tree the tree to append this item to\n@param hfindex field index\n@param tvb the tv buffer of the current data\n@param bit_offset start of data in tvb expressed in bits\n@param no_of_chars number of 7bits characters to display\n@return the newly created item"]
     pub fn proto_tree_add_ascii_7bits_item(
         tree: *mut proto_tree,
@@ -2421,7 +2434,7 @@ extern "C" {
         no_of_chars: gint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a checksum filed to a proto_tree.\nThis standardizes the display of a checksum field as well as any\nstatus and expert info supporting it.\n@param tree the tree to append this item to\n@param tvb the tv buffer of the current data\n@param offset start of data in tvb\n@param hf_checksum checksum field index\n@param hf_checksum_status optional checksum status field index.  If none\nexists, just pass -1\n@param bad_checksum_expert optional expert info for a bad checksum.  If\nnone exists, just pass NULL\n@param pinfo Packet info used for optional expert info.  If unused, NULL can\nbe passed\n@param computed_checksum Checksum to verify against\n@param encoding data encoding of checksum from tvb\n@param flags bitmask field of PROTO_CHECKSUM_ options\n@return the newly created item"]
     pub fn proto_tree_add_checksum(
         tree: *mut proto_tree,
@@ -2436,7 +2449,7 @@ extern "C" {
         flags: guint,
     ) -> *mut proto_item;
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a checksum bytes arry filed to a proto_tree.\nThis standardizes the display of a checksum field as well as any\nstatus and expert info supporting it.\n@param tree the tree to append this item to\n@param tvb the tv buffer of the current data\n@param offset start of data in tvb\n@param hf_checksum checksum field index\n@param hf_checksum_status optional checksum status field index.  If none\nexists, just pass -1\n@param bad_checksum_expert optional expert info for a bad checksum.  If\nnone exists, just pass NULL\n@param pinfo Packet info used for optional expert info.  If unused, NULL can\nbe passed\n@param computed_checksum Checksum as bytes array to verify against\n@param checksum_len Checksum size in bytes\n@param flags bitmask field of PROTO_CHECKSUM_ options. PROTO_CHECKSUM_IN_CKSUM is ignored\n@return the newly created item"]
     pub fn proto_tree_add_checksum_bytes(
         tree: *mut proto_tree,
@@ -2554,15 +2567,15 @@ pub const COL_CLS_TIME: _bindgen_ty_21 = 45;
 pub const NUM_COL_FMTS: _bindgen_ty_21 = 46;
 #[doc = " All of the possible columns in summary listing.\n\n NOTE1: The entries MUST remain in this order, or else you need to reorder\n        the slist[] and dlist[] arrays in column.c to match!\n\n NOTE2: Please add the COL_XYZ entry in the appropriate spot, such that the\n        dlist[] array remains in alphabetical order!"]
 pub type _bindgen_ty_21 = ::std::os::raw::c_uint;
-extern "C" {
+unsafe extern "C" {
     #[doc = " Clears the text of a column element.\n\n @param cinfo the current packet row\n @param col the column to use, e.g. COL_INFO"]
     pub fn col_clear(cinfo: *mut column_info, col: gint);
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Set (replace) the text of a column element, the text won't be formatted or copied.\n\n Use this for simple static strings like protocol names. Don't use for untrusted strings\n or strings that may contain unprintable characters.\n\n Usually used to set const strings!\n\n @param cinfo the current packet row\n @param col the column to use, e.g. COL_INFO\n @param str the string to set"]
     pub fn col_set_str(cinfo: *mut column_info, col: gint, str_: *const gchar);
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Append the given text to a column element, the text will be formatted and copied.\n\n Unprintable characters according to isprint() are escaped.\n\n @param cinfo the current packet row\n @param col the column to use, e.g. COL_INFO\n @param str the string to append"]
     pub fn col_append_str(cinfo: *mut column_info, col: gint, str_: *const gchar);
 }
@@ -2629,7 +2642,7 @@ pub type DATFunc_heur = ::std::option::Option<
         user_data: gpointer,
     ),
 >;
-extern "C" {
+unsafe extern "C" {
     #[doc = " Iterate over heuristic dissectors in a table.\n\n Walk one heuristic dissector table's list calling a user supplied function\n on each entry.\n\n @param[in] table_name The name of the dissector table, e.g. \"tcp\".\n @param[in] func The function to call for each dissector.\n @param[in] user_data User data to pass to the function."]
     pub fn heur_dissector_table_foreach(
         table_name: *const ::std::os::raw::c_char,
@@ -2637,7 +2650,7 @@ extern "C" {
         user_data: gpointer,
     );
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Add a sub-dissector to a heuristic dissector list.\n  Call this in the proto_handoff function of the sub-dissector.\n\n @param name the name of the heuristic dissector table into which to register the dissector, e.g. \"tcp\"\n @param dissector the sub-dissector to be registered\n @param display_name the string used to present heuristic to user, e.g. \"HTTP over TCP\"\n @param internal_name the string used for \"internal\" use to identify heuristic, e.g. \"http_tcp\"\n @param proto the protocol id of the sub-dissector\n @param enable initially enabled or not"]
     pub fn heur_dissector_add(
         name: *const ::std::os::raw::c_char,
@@ -2648,7 +2661,7 @@ extern "C" {
         enable: heuristic_enable_e,
     );
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " Remove a sub-dissector from a heuristic dissector list.\n  Call this in the prefs_reinit function of the sub-dissector.\n\n @param name the name of the \"parent\" protocol, e.g. \"tcp\"\n @param dissector the sub-dissector to be unregistered\n @param proto the protocol id of the sub-dissector"]
     pub fn heur_dissector_delete(
         name: *const ::std::os::raw::c_char,
@@ -2656,7 +2669,7 @@ extern "C" {
         proto: ::std::os::raw::c_int,
     );
 }
-extern "C" {
+unsafe extern "C" {
     pub fn create_dissector_handle_with_name_and_description(
         dissector: dissector_t,
         proto: ::std::os::raw::c_int,
@@ -2806,11 +2819,11 @@ pub type conversation_t = conversation;
 pub struct conversation_addr_port_endpoints {
     _unused: [u8; 0],
 }
-extern "C" {
+unsafe extern "C" {
     #[doc = " A helper function that calls find_conversation() and, if a conversation is\n not found, calls conversation_new().\n The frame number and addresses are taken from pinfo.\n No options are used, though we could extend this API to include an options\n parameter.\n\n @param pinfo Packet info.\n @return The existing or new conversation."]
     pub fn find_or_create_conversation(pinfo: *mut packet_info) -> *mut conversation_t;
 }
-extern "C" {
+unsafe extern "C" {
     pub fn conversation_set_dissector(
         conversation: *mut conversation_t,
         handle: dissector_handle_t,

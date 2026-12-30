@@ -80,7 +80,7 @@ OPTIONS=(
 mkdir -p src/wireshark_sys/
 
 RUST_TARGET=$(rustc -vV | grep release: | awk '{ print $2 }')
-RUST_EDITION=$(cat ../../.rustfmt.toml | grep edition | awk '{ print $3 }' | tr -d '"')
+RUST_EDITION=$(awk -F'"' '/^edition = / { print $2 }' Cargo.toml)
 
 # This list is filtered to roughly what our current usage requires.
 # It's possible there's a better way to do this -- some of the Wireshark
