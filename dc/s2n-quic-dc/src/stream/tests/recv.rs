@@ -1047,3 +1047,27 @@ fn udp_forged_payload_exceeds_final_size_rejected_by_aead() {
         "forged packet exceeding final_size should be rejected by AEAD; got {err:?}"
     );
 }
+
+/// On UDP, the receive limit is our own `local_recv_max_data`, not the `initial_max_data` the
+/// peer advertised in its transport parameters.
+#[test]
+fn udp_receive_limit_ignores_peer_advertised_max_data() {
+    const WINDOW: u64 = 100;
+
+    let mut h = UdpHarness::new();
+
+    let mut params = dc::testing::TEST_APPLICATION_PARAMS;
+    params.remote_max_data = VarInt::MAX;
+    params.local_recv_max_data = VarInt::new(WINDOW).unwrap();
+    h.state = State::new(h.stream_id, &params, TransportFeatures::UDP, &h.clock);
+
+    let mut pkt = h.encode_packet_at_offset(0, WINDOW - 1, b"A", false);
+    h.feed(&mut pkt).unwrap();
+
+    let mut pkt = h.encode_packet_at_offset(1, WINDOW, b"B", false);
+    let err = h.feed(&mut pkt).unwrap_err();
+    assert!(
+        matches!(err, recv::ErrorKind::MaxDataExceeded),
+        "data past the local receive window should be rejected; got {err:?}"
+    );
+}

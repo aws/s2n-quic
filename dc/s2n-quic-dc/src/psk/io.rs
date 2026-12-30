@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{client, probe, server};
-use crate::path::secret::{self, map::HandshakeProbeOutcome};
+use crate::path::secret::{
+    self,
+    map::{ClientEndpoint, HandshakeProbeOutcome},
+    HandshakeKind,
+};
 use rand::RngExt;
 use s2n_quic::{
     provider::{
@@ -19,6 +23,7 @@ use std::{
     hash::BuildHasher,
     io,
     net::SocketAddr,
+    os::fd::AsRawFd,
     sync::{
         atomic::{AtomicU16, AtomicUsize, Ordering},
         Arc, Mutex,
@@ -30,6 +35,9 @@ use tokio::{
     sync::{Notify, OwnedSemaphorePermit, Semaphore, SemaphorePermit},
     time::Instant as TokioInstant,
 };
+
+mod probe_rate_limiter;
+use probe_rate_limiter::ProbeRateLimiter;
 
 pub use crate::stream::DEFAULT_IDLE_TIMEOUT;
 pub const DEFAULT_MAX_DATA: u64 = 1u64 << 25;
@@ -53,8 +61,9 @@ const DC_HANDSHAKE_INCOMPLETE_ERROR: u32 = 1;
 const DC_HANDSHAKE_TIMEOUT_ERROR: u32 = 2;
 
 /// Number of threads used to make progress on the TLS handshake
-pub const DEFAULT_THREAD_COUNT: usize = 0;
+pub const DEFAULT_THREAD_COUNT: usize = 3;
 
+const OFFLOAD_RUNTIME_METRICS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 const BUFFER_SIZE: usize = 16 * 1024;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync + 'static>;
@@ -124,6 +133,12 @@ impl Server {
         subscriber: Subscriber,
         builder: server::Builder<Event>,
     ) -> Result<Self, Error> {
+        let io = s2n_quic::provider::io::default::Builder::default();
+        let io = match builder.attach_reuseport_ebpf.as_ref() {
+            Some(prog_fd) => io.with_rx_socket(bind_reuseport_socket(addr, prog_fd)?)?,
+            None => io.with_receive_address(addr)?,
+        };
+
         // If the initial packet exceeds base MTU, s2n-quic's ability to recover from losing that
         // packet is impaired on both client and server. This is especially true if the ClientHello
         // is larger than the base MTU.
@@ -131,8 +146,7 @@ impl Server {
         // Keep initial packets small. Discovery is disabled by default and callers opt in
         // by explicitly configuring a larger maximum MTU.
         let mtu = builder.mtu.unwrap_or(DEFAULT_BASE_MTU);
-        let io = s2n_quic::provider::io::default::Builder::default()
-            .with_receive_address(addr)?
+        let io = io
             .with_internal_recv_buffer_size(BUFFER_SIZE)?
             .with_base_mtu(DEFAULT_BASE_MTU.min(mtu))?
             .with_initial_mtu(DEFAULT_BASE_MTU.min(mtu))?
@@ -186,9 +200,16 @@ impl Server {
                 .enable_all()
                 .build()?;
 
-            let monitor = builder
-                .registry
-                .map(|registry| registry.register_task_monitor("HsOffload"));
+            let monitor = builder.registry.as_ref().map(|registry| {
+                // Runtime-level metrics (queue depth, worker busy %) show whether the offload
+                // threadpool is saturated. These are a no-op unless built with `tokio_unstable`.
+                registry.instrument_runtime(
+                    "HsOffload",
+                    runtime.handle(),
+                    OFFLOAD_RUNTIME_METRICS_INTERVAL,
+                );
+                registry.register_task_monitor("HsOffload")
+            });
 
             let tls = s2n_quic::provider::tls::offload::OffloadBuilder::new()
                 .with_endpoint(tls_materials_provider)
@@ -218,6 +239,47 @@ impl Server {
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.server.local_addr()
     }
+}
+
+fn bind_reuseport_socket(
+    addr: SocketAddr,
+    prog_fd: &std::os::fd::OwnedFd,
+) -> io::Result<std::net::UdpSocket> {
+    if addr.port() == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "attaching a reuseport BPF program requires a fixed handshake port",
+        ));
+    }
+
+    let mut options = crate::socket::Options::new(addr);
+    options.reuse_port = crate::socket::ReusePort::BeforeBind;
+    let socket = options.build_udp()?;
+
+    #[cfg(target_os = "linux")]
+    {
+        let prog_raw_fd: libc::c_int = prog_fd.as_raw_fd();
+        // SAFETY: setsockopt with valid socket fd, valid optval pointer,
+        // and matching optlen for SO_ATTACH_REUSEPORT_EBPF. The BPF
+        // program fd is borrowed via the Arc<OwnedFd>. The kernel takes
+        // its own reference on success.
+        let ret = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_ATTACH_REUSEPORT_EBPF,
+                &prog_raw_fd as *const libc::c_int as *const libc::c_void,
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if ret != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = prog_fd;
+
+    Ok(socket)
 }
 
 pub(super) async fn server<
@@ -347,7 +409,7 @@ impl Client {
         let client = client
             .with_connection_close_formatter(crate::connection_close::TransparentTransport)?
             .with_limits(connection_limits)?
-            .with_dc(map.clone())?
+            .with_dc(ClientEndpoint::new(map.clone(), builder.local_endpoint))?
             .with_event((event, builder.event_subscriber))?
             .with_tls(tls_materials_provider)?
             .start()?;
@@ -364,11 +426,38 @@ impl Client {
         peer: SocketAddr,
         reason: HandshakeReason,
         server_name: Name,
+    ) -> Result<HandshakeKind, HandshakeFailed> {
+        let check_cache = matches!(reason, HandshakeReason::User);
+        self.queue
+            .clone()
+            .handshake(
+                &self.client,
+                &self.map,
+                peer,
+                reason,
+                server_name,
+                check_cache,
+            )
+            .await
+    }
+
+    pub(super) async fn connect_unconditionally(
+        &self,
+        peer: SocketAddr,
+        server_name: Name,
     ) -> Result<(), HandshakeFailed> {
         self.queue
             .clone()
-            .handshake(&self.client, &self.map, peer, reason, server_name)
+            .handshake(
+                &self.client,
+                &self.map,
+                peer,
+                HandshakeReason::User,
+                server_name,
+                false,
+            )
             .await
+            .map(|_| ())
     }
 }
 
@@ -441,6 +530,8 @@ pub(crate) struct HandshakeQueueConfig {
     pub(crate) inflight_limit: usize,
     /// Optional timeout for a pre-handshake dcQUIC liveness probe.
     pub(crate) probe_timeout: Option<Duration>,
+    /// Token refill rate and burst capacity for liveness probes.
+    pub(crate) probe_rate: u32,
     /// Maximum number of concurrent liveness probes.
     pub(crate) probe_limit: usize,
     pub(crate) await_dedup_removal: bool,
@@ -454,6 +545,7 @@ impl Default for HandshakeQueueConfig {
             start_limit: 5,
             inflight_limit: 750,
             probe_timeout: None,
+            probe_rate: 0,
             probe_limit: 0,
             await_dedup_removal: false,
         }
@@ -463,9 +555,10 @@ impl Default for HandshakeQueueConfig {
 /// One deduplicated handshake per peer moves through these states:
 ///
 /// 1. Wait for capacity. With probing enabled, the first waiter waits for handshake capacity
-///    directly. Once there is contention, waiters may probe; a probe holds only a
-///    `limiter_probe` permit while sending and waiting for a response. Newly available handshake
-///    capacity can interrupt a probe.
+///    directly. Once there is contention, waiters may probe; a probe holds a
+///    `limiter_probe_concurrency` permit, if configured, while sending and waiting for a response,
+///    and starting it takes a token from `limiter_probe`, if configured, waiting for one to refill
+///    if necessary. Newly available handshake capacity can interrupt a probe or either wait.
 /// 2. Acquire `limiter_inflight`, then `limiter_start`. Acquiring the second may wait while the
 ///    first is held. Both permits are held during connection setup and handshake confirmation.
 /// 3. After handshake confirmation, release `limiter_start`. Hold `limiter_inflight` until MTU
@@ -479,7 +572,8 @@ struct HandshakeQueue {
     inner: Mutex<HandshakeQueueInner>,
     limiter_start: Semaphore,
     limiter_inflight: Arc<Semaphore>,
-    limiter_probe: Semaphore,
+    limiter_probe: Option<ProbeRateLimiter>,
+    limiter_probe_concurrency: Option<Semaphore>,
     capacity_changed: Arc<Notify>,
     probe_waiters: AtomicUsize,
     probe_waiters_changed: Notify,
@@ -495,7 +589,7 @@ struct HandshakeQueue {
 
 impl HandshakeQueue {
     fn new(config: HandshakeQueueConfig) -> Self {
-        let probe_timeout = if config.probe_limit == 0 {
+        let probe_timeout = if config.probe_rate == 0 && config.probe_limit == 0 {
             None
         } else {
             config.probe_timeout
@@ -503,7 +597,10 @@ impl HandshakeQueue {
         HandshakeQueue {
             limiter_start: Semaphore::new(config.start_limit),
             limiter_inflight: Arc::new(Semaphore::new(config.inflight_limit)),
-            limiter_probe: Semaphore::new(config.probe_limit),
+            limiter_probe: (config.probe_rate > 0)
+                .then(|| ProbeRateLimiter::new(config.probe_rate)),
+            limiter_probe_concurrency: (config.probe_limit > 0)
+                .then(|| Semaphore::new(config.probe_limit)),
             capacity_changed: Arc::new(Notify::new()),
             probe_waiters: AtomicUsize::new(0),
             probe_waiters_changed: Notify::new(),
@@ -596,10 +693,17 @@ impl HandshakeQueue {
         let mut can_try_capacity = waiter_count == 1;
         let mut probe_started = false;
         let probe = async {
-            let Ok(permit_probe) = self.limiter_probe.acquire().await else {
-                // A closed limiter must not allow a probe without a permit.
-                return (Duration::ZERO, HandshakeProbeOutcome::Error);
+            let permit_probe = match &self.limiter_probe_concurrency {
+                Some(limiter) => match limiter.acquire().await {
+                    Ok(permit) => Some(permit),
+                    // A closed limiter must not allow a probe without a permit.
+                    Err(_) => return (Duration::ZERO, HandshakeProbeOutcome::Error),
+                },
+                None => None,
             };
+            if let Some(limiter) = &self.limiter_probe {
+                limiter.acquire().await;
+            }
             let start = std::time::Instant::now();
             let outcome = match Box::pin(probe::probe(peer, timeout)).await {
                 Ok(probe::Result::Responsive) => {
@@ -689,39 +793,51 @@ impl HandshakeQueue {
         }
     }
 
-    /// Allocate an entry that will let us wait for the handshake to complete.
-    /// This entry also stores the result of the handshake (success or failure).
-    fn allocate_entry(&self, peer: SocketAddr, reason: HandshakeReason) -> Arc<Entry> {
-        let peer: SocketAddress = peer.into();
+    /// Register for deduplication unless a new attempt would reuse a cached secret.
+    /// The entry stores the result of the handshake (success or failure).
+    fn allocate_entry(
+        &self,
+        peer: SocketAddr,
+        reason: HandshakeReason,
+        cache: Option<&secret::Map>,
+    ) -> Option<Arc<Entry>> {
+        let peer_addr: SocketAddress = peer.into();
         // FIXME: Maybe limit the size of the map?
         // It's not clear what we'd do if we exceeded the limit -- at least today, we only track
         // actively pending handshakes, so that implies dropping handshake requests entirely. But
         // it's not clear that has any real value, we're near guaranteed to want to handshake with
         // them eventually.
-        let peer_hash = self.hasher.hash_one(peer);
+        let peer_hash = self.hasher.hash_one(peer_addr);
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let inner = &mut *guard;
         let entry = match inner.table.entry(
             peer_hash,
-            |e| e.peer == peer,
+            |e| e.peer == peer_addr,
             |e| self.hasher.hash_one(e.peer),
         ) {
             hashbrown::hash_table::Entry::Occupied(o) => o.get().clone(),
-            hashbrown::hash_table::Entry::Vacant(v) => v
-                .insert(Arc::new(Entry {
-                    peer,
+            hashbrown::hash_table::Entry::Vacant(v) => {
+                // A prior handshake may have filled the cache and removed its queue entry
+                // after the caller's initial lookup. Check while holding the vacant slot so
+                // no other caller can register a new attempt before we decide to insert.
+                if cache.is_some_and(|map| map.contains(&peer)) {
+                    return None;
+                }
+                let entry = Arc::new(Entry {
+                    peer: peer_addr,
                     handshaker: tokio::sync::OnceCell::new(),
                     by_reason: [const { AtomicU16::new(0) }; REASON_COUNT],
-                }))
-                .get()
-                .clone(),
+                });
+                v.insert(entry.clone());
+                entry
+            }
         };
         entry.by_reason[reason as usize]
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
                 Some(v.saturating_add(1))
             })
             .expect("Some means always OK");
-        entry
+        Some(entry)
     }
 
     /// Remove a specific entry from the map. This will *not* remove any newly inserted entry (even
@@ -754,12 +870,16 @@ impl HandshakeQueue {
         peer: SocketAddr,
         reason: HandshakeReason,
         server_name: Name,
-    ) -> Result<(), HandshakeFailed> {
-        let entry = self.allocate_entry(peer, reason);
+        check_cache: bool,
+    ) -> Result<HandshakeKind, HandshakeFailed> {
+        let Some(entry) = self.allocate_entry(peer, reason, check_cache.then_some(map)) else {
+            return Ok(HandshakeKind::Cached);
+        };
         let entry2 = entry.clone();
         let entry3 = entry.clone();
 
-        let handshake = async {
+        // Construct the future lazily so the initializer closure does not reserve its stack space.
+        let handshake = || async {
             // We've de-duplicated above already so the handshaker is unique per SocketAddr, so
             // these permits will only be used for the current handshake.
             let capacity = if let Some(timeout) = self.probe_timeout {
@@ -894,7 +1014,8 @@ impl HandshakeQueue {
             .get_or_init(|| async {
                 // This ensures we only log the error once, even if the handshake was de-duplicated
                 // many times.
-                if let Err(e) = handshake.await {
+                // Keep the handshake state out of the nested initializer futures.
+                if let Err(e) = Box::pin(handshake()).await {
                     // We may want to remove this in favor of only relying on the service log
                     // eventually, but keeping it for parity for now.
                     tracing::error!("handshake with {peer} failed: {e}");
@@ -939,7 +1060,7 @@ impl HandshakeQueue {
             })
             .await
             .as_ref()
-            .map(|v| *v)
+            .map(|()| HandshakeKind::Fresh)
             .map_err(|e| e.duplicate())
     }
 }
@@ -1019,6 +1140,7 @@ mod tests {
     use super::*;
     use crate::{
         path::secret::{stateless_reset::Signer, Map},
+        psk::server::ShutdownGuard,
         testing::{init_tracing, NoopSubscriber, TestTlsProvider},
     };
     use s2n_quic::provider::{
@@ -1027,7 +1149,6 @@ mod tests {
     };
     use s2n_quic_core::time::StdClock;
     use std::time::Instant;
-    use tokio_util::sync::DropGuard;
 
     /// A test limiter that closes all incoming connections immediately
     #[derive(Default)]
@@ -1101,7 +1222,7 @@ mod tests {
     struct TestSetup {
         client: Client,
         server_addr: SocketAddr,
-        _server_guard: DropGuard,
+        _server_guard: ShutdownGuard,
     }
 
     impl TestSetup {
@@ -1241,7 +1362,7 @@ mod tests {
             .with_handshake_start_limit(1)
             .with_handshake_inflight_limit(1)
             .with_handshake_probe_timeout(probe_timeout)
-            .with_handshake_probe_limit(2);
+            .with_handshake_probe_rate(2);
         let setup = TestSetup::new_with_client_builder::<CloseAllConnectionsLimiter, _>(
             None,
             crate::psk::server::Builder::default(),
@@ -1378,7 +1499,7 @@ mod tests {
             .with_handshake_inflight_limit(1)
             .with_handshake_start_limit(1)
             .with_handshake_probe_timeout(Duration::from_secs(1))
-            .with_handshake_probe_limit(1);
+            .with_handshake_probe_rate(1);
         let setup = TestSetup::new_with_client_builder::<CloseAllConnectionsLimiter, _>(
             None,
             crate::psk::server::Builder::default(),
@@ -1416,7 +1537,7 @@ mod tests {
             .with_handshake_inflight_limit(1)
             .with_handshake_start_limit(1)
             .with_handshake_probe_timeout(Duration::from_secs(5))
-            .with_handshake_probe_limit(1);
+            .with_handshake_probe_rate(1);
         let setup = TestSetup::new_with_client_builder::<CloseAllConnectionsLimiter, _>(
             None,
             crate::psk::server::Builder::default(),
@@ -1440,9 +1561,14 @@ mod tests {
         })
         .await
         .expect("handshake did not enter the contended queue");
-        assert_eq!(
-            setup.client.queue.limiter_probe.available_permits(),
-            1,
+        assert!(
+            setup
+                .client
+                .queue
+                .limiter_probe
+                .as_ref()
+                .unwrap()
+                .is_unused(),
             "a lone waiter unexpectedly started a liveness probe"
         );
 
@@ -1466,7 +1592,7 @@ mod tests {
             .with_handshake_inflight_limit(1)
             .with_handshake_start_limit(1)
             .with_handshake_probe_timeout(Duration::from_secs(5))
-            .with_handshake_probe_limit(2);
+            .with_handshake_probe_rate(2);
         let setup = TestSetup::new_with_client_builder::<CloseAllConnectionsLimiter, _>(
             None,
             crate::psk::server::Builder::default(),
@@ -1545,6 +1671,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(deprecated)]
     async fn preflight_probe_respects_concurrency_limit() {
         let probe_timeout = Duration::from_millis(200);
         let client_builder = crate::psk::client::Builder::default()
@@ -1631,14 +1758,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn closed_probe_limiter_skips_probes_and_allows_handshakes() {
+    async fn preflight_probe_respects_rate_limit() {
+        let probe_timeout = Duration::from_millis(200);
         let client_builder = crate::psk::client::Builder::default()
             .with_success_jitter(Duration::ZERO)
             .with_error_jitter(Duration::ZERO)
             .with_handshake_inflight_limit(1)
-            .with_handshake_start_limit(1)
-            .with_handshake_probe_timeout(Duration::from_secs(5))
-            .with_handshake_probe_limit(1);
+            .with_handshake_probe_timeout(probe_timeout)
+            .with_handshake_probe_rate(1);
         let setup = TestSetup::new_with_client_builder::<CloseAllConnectionsLimiter, _>(
             None,
             crate::psk::server::Builder::default(),
@@ -1646,15 +1773,6 @@ mod tests {
         )
         .await;
         let capacity = setup.client.queue.try_acquire_capacity().unwrap();
-        setup.client.queue.limiter_probe.close();
-        let (probe_observer, mut probe_results) = tokio::sync::mpsc::unbounded_channel();
-        *setup
-            .client
-            .queue
-            .probe_observer
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(probe_observer);
-
         let first_sink = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let second_sink = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let first_addr = first_sink.local_addr().unwrap();
@@ -1668,6 +1786,7 @@ mod tests {
                 .connect(first_addr, HandshakeReason::User, first_server_name)
                 .await
         });
+
         tokio::time::timeout(Duration::from_secs(1), async {
             while setup.client.queue.probe_waiters.load(Ordering::Acquire) != 1 {
                 tokio::task::yield_now().await;
@@ -1683,60 +1802,90 @@ mod tests {
                 .await
         });
 
-        tokio::time::timeout(Duration::from_secs(1), async {
-            let mut peers = std::collections::HashSet::new();
-            for _ in 0..2 {
-                let (peer, outcome) = probe_results.recv().await.unwrap();
-                assert_eq!(outcome, HandshakeProbeOutcome::Error);
-                peers.insert(peer);
-            }
-            assert_eq!(peers.len(), 2);
-            assert!(peers.contains(&first_addr));
-            assert!(peers.contains(&second_addr));
-        })
-        .await
-        .expect("closed probe limiter did not resolve both probes");
-
-        let mut packet = [0u8; 1200];
-        assert!(first_sink.try_recv_from(&mut packet).is_err());
-        assert!(second_sink.try_recv_from(&mut packet).is_err());
-
-        drop(capacity);
         let mut first_packet = [0u8; 1200];
         let mut second_packet = [0u8; 1200];
-        let (first_won, len) = tokio::time::timeout(Duration::from_secs(1), async {
+        let first_probe_peer = tokio::time::timeout(Duration::from_secs(1), async {
             tokio::select! {
                 result = first_sink.recv_from(&mut first_packet) => {
-                    (true, result.unwrap().0)
+                    result.unwrap();
+                    first_addr
                 }
                 result = second_sink.recv_from(&mut second_packet) => {
-                    (false, result.unwrap().0)
+                    result.unwrap();
+                    second_addr
                 }
             }
         })
         .await
-        .expect("handshake did not proceed after the probe limiter closed");
-        let packet = if first_won {
-            &first_packet[..len]
+        .expect("no probe was sent");
+
+        let blocked_sink = if first_probe_peer == first_addr {
+            &second_sink
         } else {
-            &second_packet[..len]
+            &first_sink
         };
-        assert!(!is_probe_request(packet));
+        let mut packet = [0u8; 1200];
+        assert!(
+            tokio::time::timeout(probe_timeout * 3, blocked_sink.recv_from(&mut packet))
+                .await
+                .is_err(),
+            "a second probe exceeded the configured rate limit"
+        );
+        tokio::time::timeout(Duration::from_secs(2), blocked_sink.recv_from(&mut packet))
+            .await
+            .expect("the blocked probe did not start after a token refilled")
+            .unwrap();
 
         first.abort();
         second.abort();
         let _ = first.await;
         let _ = second.await;
+        drop(capacity);
     }
 
     #[test]
     fn probing_is_opt_in() {
+        assert_eq!(HandshakeQueueConfig::default().probe_rate, 0);
         assert_eq!(HandshakeQueueConfig::default().probe_limit, 0);
         let queue = HandshakeQueue::new(HandshakeQueueConfig {
             probe_timeout: Some(Duration::from_secs(1)),
             ..Default::default()
         });
         assert_eq!(queue.probe_timeout, None);
+    }
+
+    #[tokio::test]
+    async fn rechecks_cache_after_dedup_entry_is_removed() {
+        let client_builder = client::Builder::default()
+            .with_success_jitter(Duration::ZERO)
+            .with_await_dedup_removal(true);
+        let setup = TestSetup::new_with_client_builder::<CloseAllConnectionsLimiter, _>(
+            None,
+            server::Builder::default(),
+            client_builder,
+        )
+        .await;
+        let peer = setup.server_addr;
+        let server_name: Name = "localhost".into();
+        assert!(!setup.client.map.contains(&peer));
+
+        let first = setup
+            .client
+            .connect(peer, HandshakeReason::User, server_name.clone())
+            .await
+            .unwrap();
+        assert_eq!(first, HandshakeKind::Fresh);
+        assert!(!setup.client.has_pending_entry(peer));
+
+        // Model a caller that missed the initial cache lookup but only reaches the queue
+        // after the first handshake has completed and its deduplication entry is gone.
+        let second = setup
+            .client
+            .connect(peer, HandshakeReason::User, server_name)
+            .await
+            .unwrap();
+        assert_eq!(second, HandshakeKind::Cached);
+        assert!(!setup.client.has_pending_entry(peer));
     }
 
     /// Verifies MtuProbingComplete works correctly (no 1-second fallback delay).
@@ -1775,11 +1924,7 @@ mod tests {
         let second_handshake_start = Instant::now();
         let second_handshake_result = setup
             .client
-            .connect(
-                setup.server_addr,
-                HandshakeReason::User,
-                server_name.clone(),
-            )
+            .connect_unconditionally(setup.server_addr, server_name)
             .await;
         let second_handshake_duration = second_handshake_start.elapsed();
         assert!(second_handshake_result.is_ok());
@@ -1829,21 +1974,24 @@ mod tests {
         let peer_a = "127.0.0.1:3333".parse().unwrap();
         assert_eq!(
             queue
-                .allocate_entry(peer_a, HandshakeReason::User)
+                .allocate_entry(peer_a, HandshakeReason::User, None)
+                .unwrap()
                 .by_reason[HandshakeReason::User as usize]
                 .load(Ordering::Relaxed),
             1
         );
         assert_eq!(
             queue
-                .allocate_entry(peer_a, HandshakeReason::User)
+                .allocate_entry(peer_a, HandshakeReason::User, None)
+                .unwrap()
                 .by_reason[HandshakeReason::User as usize]
                 .load(Ordering::Relaxed),
             2
         );
         assert_eq!(
             queue
-                .allocate_entry(peer_a, HandshakeReason::Periodic)
+                .allocate_entry(peer_a, HandshakeReason::Periodic, None)
+                .unwrap()
                 .by_reason[HandshakeReason::Periodic as usize]
                 .load(Ordering::Relaxed),
             1

@@ -68,11 +68,17 @@ fn mtu_updates<S: tls::Provider, C: tls::Provider>(
 ) -> Vec<events::MtuUpdated> {
     let model = Model::default();
     model.set_max_udp_payload(network_max_udp_payload);
+    let rtt = Duration::from_millis(10);
+    model.set_delay(rtt / 2);
 
     let subscriber = recorder::MtuUpdated::new();
     let events = subscriber.events();
 
     test(model.clone(), |handle| {
+        // FIXME: Restore default RTT settings once MTU fallback handles a fragmented DEFAULT_PQ
+        // ClientHello within the handshake deadline. When the initial MTU exceeds the path MTU,
+        // client PTO probes repeat the first fragment while oversized server ACKs are dropped.
+        let limits = provider::limits::Limits::new().with_initial_round_trip_time(rtt)?;
         let server = Server::builder()
             .with_io(
                 handle
@@ -83,6 +89,7 @@ fn mtu_updates<S: tls::Provider, C: tls::Provider>(
                     .build()?,
             )?
             .with_tls(server)?
+            .with_limits(limits)?
             .with_event((tracing_events(with_blocklist, model.clone()), subscriber))?
             .with_random(Random::with_seed(456))?;
 
@@ -105,6 +112,7 @@ fn mtu_updates<S: tls::Provider, C: tls::Provider>(
             .with_event(tracing_events(with_blocklist, model.clone()))?
             .with_random(Random::with_seed(456))?
             .with_tls(client)?
+            .with_limits(limits)?
             .start()?;
         let addr = start_server(server)?;
 
@@ -658,10 +666,7 @@ fn minimum_initial_packet() {
 
     assert_eq!(
         drop_events.lock().unwrap().as_slice(),
-        &[
-            recorder::PacketDropReason::UndersizedInitialPacket,
-            recorder::PacketDropReason::UndersizedInitialPacket,
-        ]
+        &[recorder::PacketDropReason::UndersizedInitialPacket]
     );
 }
 

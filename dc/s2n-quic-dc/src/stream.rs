@@ -26,8 +26,12 @@ pub mod server;
 pub mod shared;
 pub mod socket;
 pub(crate) mod tls;
+pub(crate) mod transport;
 
-pub use tls::{CertificateChain, Conn as TlsConnection, ConnectionBuilder as TlsConnectionBuilder};
+pub use tls::{
+    CertificateChain, Conn as TlsConnection, ConnectionBuilder as TlsConnectionBuilder,
+    S2nTlsConnection, TlsRead, TlsWrite,
+};
 
 #[cfg(any(test, feature = "testing"))]
 #[allow(

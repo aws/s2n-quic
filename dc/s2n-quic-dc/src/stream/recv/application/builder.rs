@@ -5,10 +5,11 @@ use crate::{
     clock::Timer,
     event, msg,
     stream::{
-        recv::application::{Inner, LocalState, Reader},
+        recv::application::{Inner, LocalState, Reader, TlsInner},
         runtime,
-        shared::ArcShared,
+        shared::{ArcShared, ArcTlsShared},
         socket,
+        transport::Transport,
     },
 };
 use core::mem::ManuallyDrop;
@@ -65,7 +66,9 @@ where
             endpoint::Type::Server => LocalState::Reading,
         };
 
-        Reader(ManuallyDrop::new(Box::new(Inner {
+        let transport = Transport::variant(&*sockets);
+
+        Reader(ManuallyDrop::new(Box::new(transport(Inner {
             shared,
             sockets,
             send_buffer,
@@ -74,6 +77,29 @@ where
             timer,
             local_state,
             runtime,
-        })))
+        }))))
+    }
+
+    #[inline]
+    pub(crate) fn build_tls(
+        self,
+        shared: ArcTlsShared<Sub>,
+        sockets: socket::ArcApplication,
+    ) -> Reader<Sub> {
+        let Self { endpoint, runtime } = self;
+
+        let local_state = match endpoint {
+            endpoint::Type::Client => LocalState::Ready,
+            // the server acceptor already read from the socket at least once
+            endpoint::Type::Server => LocalState::Reading,
+        };
+
+        Reader(ManuallyDrop::new(Box::new(Transport::Tls(TlsInner {
+            shared,
+            sockets,
+            read_mode: ReadMode::Once,
+            local_state,
+            runtime,
+        }))))
     }
 }

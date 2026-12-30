@@ -109,9 +109,9 @@ impl Session {
         }
     }
 
-    fn receive(&mut self, crypto_data: &[u8]) -> Result<(), transport::Error> {
+    fn receive(&mut self, crypto_data: &[u8], space: quic::Space) -> Result<(), transport::Error> {
         self.connection
-            .read_hs(crypto_data)
+            .read_hs_in_space(crypto_data, space)
             .map_err(crate::error::reason)
             .map_err(|reason| {
                 //= https://www.rfc-editor.org/rfc/rfc9001#section-4.8
@@ -255,7 +255,8 @@ impl Session {
 
             // receive anything in the incoming buffer
             if let Some(crypto_data) = crypto_data {
-                self.receive(&crypto_data)?;
+                // the data was read from the packet space matching the current rx_phase
+                self.receive(&crypto_data, self.rx_phase.into())?;
             } else if has_tried_receive {
                 return self.poll_complete_handshake(context);
                 // If there's nothing to receive then we're done for now
@@ -407,6 +408,16 @@ enum HandshakePhase {
     Initial,
     Handshake,
     Application,
+}
+
+impl From<HandshakePhase> for quic::Space {
+    fn from(phase: HandshakePhase) -> Self {
+        match phase {
+            HandshakePhase::Initial => Self::Initial,
+            HandshakePhase::Handshake => Self::Handshake,
+            HandshakePhase::Application => Self::ApplicationData,
+        }
+    }
 }
 
 impl HandshakePhase {

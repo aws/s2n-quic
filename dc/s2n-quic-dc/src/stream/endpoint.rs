@@ -12,6 +12,7 @@ use crate::{
         recv,
         send::{self, flow},
         server, shared,
+        transport::Transport,
     },
 };
 use core::cell::UnsafeCell;
@@ -300,7 +301,6 @@ where
                 subscriber,
                 context: subscriber_ctx,
             },
-            s2n_connection: None,
         }
     };
 
@@ -323,6 +323,10 @@ where
         common,
         crypto,
     });
+
+    // Idle timers count from the last peer activity, so start it at open rather than the clock's
+    // epoch; otherwise on an endpoint older than the idle timeout the read worker exits at once.
+    shared.on_peer_activity();
 
     // spawn the read worker
     if let Some(socket) = sockets.read_worker {
@@ -401,6 +405,13 @@ where
 
     let read = recv::application::Builder::new(endpoint_type, env.reader_rt());
     let write = send::application::Builder::new(env.writer_rt());
+
+    let shared: shared::ArcShared<Env::Subscriber> = shared;
+    let shared = if features.is_reliable() {
+        Transport::DcTcp(shared)
+    } else {
+        Transport::DcUdp(shared)
+    };
 
     let stream = application::Builder {
         read,
