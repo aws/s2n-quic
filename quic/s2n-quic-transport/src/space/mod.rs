@@ -17,7 +17,7 @@ use core::{
     ops::RangeInclusive,
     task::{Poll, Waker},
 };
-use s2n_codec::DecoderBufferMut;
+use s2n_codec::{DecoderBufferMut, DecoderError};
 use s2n_quic_core::{
     application::ServerName,
     connection::{limits::Limits, InitialId, PeerId},
@@ -939,9 +939,22 @@ pub trait PacketSpace<Config: endpoint::Config>: Sized {
         }
 
         while !payload.is_empty() {
-            let (frame, remaining) = payload
-                .decode::<FrameMut>()
-                .map_err(transport::Error::from)?;
+            //= https://www.rfc-editor.org/rfc/rfc9000#section-12.4
+            //# An endpoint MUST treat the receipt of a frame of unknown type as a
+            //# connection error of type FRAME_ENCODING_ERROR.
+
+            //= https://www.rfc-editor.org/rfc/rfc9000#section-20.1
+            //# FRAME_ENCODING_ERROR (0x07):  An endpoint received a frame that was
+            //#   badly formatted -- for instance, a frame of an unknown type or an
+            //#   ACK frame that has more acknowledgment ranges than the remainder
+            //#   of the packet could carry.
+            let (frame, remaining) = payload.decode::<FrameMut>().map_err(|error| {
+                let reason = match error {
+                    DecoderError::InvariantViolation(reason) => reason,
+                    _ => "malformed frame",
+                };
+                transport::Error::FRAME_ENCODING_ERROR.with_reason(reason)
+            })?;
 
             let path = &path_manager[path_id];
             publisher.on_frame_received(event::builder::FrameReceived {
