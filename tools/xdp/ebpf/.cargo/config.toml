@@ -4,3 +4,6 @@ target = "bpfel-unknown-none"
 
 [unstable]
 build-std = ["core"]
+
+[resolver]
+incompatible-rust-versions = "fallback"

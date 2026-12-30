@@ -1400,6 +1400,8 @@ where
                             event::builder::UnknownPathSecretPacketSent {
                                 peer_address: SocketAddress::from(*dst).into_event(),
                                 credential_id: packet.credential_id().into_event(),
+                                reason:
+                                    event::builder::UnknownPathSecretPacketSentReason::FailedLookup,
                             },
                         );
                     }
@@ -1456,6 +1458,7 @@ where
                     event::builder::UnknownPathSecretPacketSent {
                         peer_address: SocketAddress::from(*peer).into_event(),
                         credential_id: id.into_event(),
+                        reason: event::builder::UnknownPathSecretPacketSentReason::Proactive,
                     },
                 );
                 Ok(())

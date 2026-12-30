@@ -32,6 +32,23 @@ impl ValueToFrameWriter<VarInt> for MaxDataToFrameWriter {
     }
 }
 
+/// The number of reassembly slots a connection will track for gaps in stream data.
+///
+/// Each receive buffer already caps its own slot count, but that cap is multiplied by the stream
+/// limit while the peer pays from one connection window, so the same allowance is applied again
+/// across all of a connection's streams. Keep this equal to the buffer's `MAX_SLOTS` in
+/// `s2n_quic_core::buffer::reassembler`: at that value the connection cap is never looser than
+/// a single buffer's.
+//= https://www.rfc-editor.org/rfc/rfc9000#section-21.7
+//# QUIC deployments SHOULD provide mitigations for stream fragmentation
+//# attacks.
+const MAX_SLOTS: usize = 4096;
+
+/// The allocation granularity of the reassembler, which is what a slot of held data costs
+///
+/// Mirrors `MIN_BUFFER_ALLOCATION_SIZE` in `s2n_quic_core::buffer::reassembler`.
+const MIN_BUFFER_ALLOCATION_SIZE: u64 = 4096;
+
 /// The actual implementation/state of the per Connection flow controller for
 /// incoming data
 #[derive(Debug)]
@@ -46,6 +63,8 @@ struct IncomingConnectionFlowControllerImpl {
     /// The amount of flow control credits which had been acquired and where the
     /// data had already been consumed by the application
     pub(super) consumed_window: VarInt,
+    /// The reassembly slots currently held across all of the connection's streams
+    pub(super) held_slots: usize,
 }
 
 impl IncomingConnectionFlowControllerImpl {
@@ -59,7 +78,30 @@ impl IncomingConnectionFlowControllerImpl {
             desired_flow_control_window,
             acquired_window: VarInt::from_u32(0),
             consumed_window: VarInt::from_u32(0),
+            held_slots: 0,
         }
+    }
+
+    /// Replaces a stream's previously reported slot count with its current one
+    pub fn update_slots(&mut self, previous: usize, current: usize) {
+        self.held_slots = self
+            .held_slots
+            .saturating_sub(previous)
+            .saturating_add(current);
+    }
+
+    /// Returns true once the connection holds more slots than it will track
+    ///
+    /// Holding data costs a slot per allocation region whether or not anything is fragmented, so
+    /// the limit grows with the span the streams are holding and contiguous data can't reach it.
+    /// `MAX_SLOTS` is then the allowance for gaps alone.
+    pub fn slots_exceeded(&self) -> bool {
+        let span = self
+            .acquired_window
+            .as_u64()
+            .saturating_sub(self.consumed_window.as_u64());
+        let regions = usize::try_from(span / MIN_BUFFER_ALLOCATION_SIZE).unwrap_or(usize::MAX);
+        self.held_slots > MAX_SLOTS.saturating_add(regions)
     }
 
     pub fn remaining_window(&self) -> VarInt {
@@ -155,6 +197,21 @@ impl IncomingConnectionFlowController {
 
     pub fn release_window(&mut self, amount: VarInt) {
         self.inner.borrow_mut().release_window(amount)
+    }
+
+    /// Replaces a stream's previously reported slot count with its current one
+    pub fn update_slots(&self, previous: usize, current: usize) {
+        self.inner.borrow_mut().update_slots(previous, current)
+    }
+
+    /// Returns true once the connection holds more reassembly slots than it will track
+    pub fn slots_exceeded(&self) -> bool {
+        self.inner.borrow().slots_exceeded()
+    }
+
+    #[cfg(test)]
+    pub fn held_slots(&self) -> usize {
+        self.inner.borrow().held_slots
     }
 
     /// This method gets called when a packet delivery got acknowledged

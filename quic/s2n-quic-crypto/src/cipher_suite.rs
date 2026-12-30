@@ -11,6 +11,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 mod negotiated;
 mod ring;
+#[cfg(test)]
+mod tests;
 use self::ring as platform;
 
 pub use negotiated::NegotiatedCipherSuite;
@@ -150,6 +152,9 @@ macro_rules! impl_cipher_suite {
                     header: &[u8],
                     payload: &mut scatter::Buffer,
                 ) -> Result<(), packet_protection::Error> {
+                    #[cfg(feature = "fips")]
+                    self.key.prime(packet_number, || self.iv.nonce(0))?;
+
                     let nonce = self.iv.nonce(packet_number);
                     self.key.encrypt(&nonce, header, payload)?;
                     Ok(())
