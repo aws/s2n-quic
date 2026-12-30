@@ -22,6 +22,8 @@ struct State {
     stream_id: StreamId,
     rx: ops::Status,
     tx: ops::Status,
+    /// The error code of a `STOP_SENDING` frame the application has observed
+    tx_stopped: Option<application::Error>,
 }
 
 impl State {
@@ -31,6 +33,7 @@ impl State {
             stream_id,
             rx: ops::Status::Open,
             tx: ops::Status::Open,
+            tx_stopped: None,
         }
     }
 
@@ -214,6 +217,24 @@ macro_rules! tx_stream_apis {
         pub fn reset(&mut self, error_code: application::Error) -> Result<(), StreamError> {
             self.tx_request()?.reset(error_code).poll(None)?;
             Ok(())
+        }
+
+        /// Waits until the stream can no longer send data.
+        ///
+        /// The method will return:
+        /// - `Poll::Ready(Ok(Some(error_code)))` if the peer sent a `STOP_SENDING` frame with
+        ///   `error_code`.
+        /// - `Poll::Ready(Ok(None))` if the stream finished and all of its data was acknowledged.
+        /// - `Poll::Ready(Err(stream_error))` if the stream was reset in any other way, or the
+        ///   connection was closed.
+        /// - `Poll::Pending` while the stream is still sending. In this case, the caller is
+        ///   notified through the `Waker` on the provided `Context` once one of the above happens.
+        pub fn poll_stopped(
+            &mut self,
+            cx: &mut Context,
+        ) -> Poll<Result<Option<application::Error>, StreamError>> {
+            let response = ready!(self.tx_request()?.stopped().poll(Some(cx))?.into_poll());
+            Ok(response.tx().expect("invalid response").stopped_error()).into()
         }
     };
 }
@@ -485,6 +506,11 @@ macro_rules! tx_request_apis {
             self.request.flush();
             self
         }
+
+        pub fn stopped(&mut self) -> &mut Self {
+            self.request.stopped();
+            self
+        }
     };
 }
 
@@ -586,6 +612,16 @@ impl<'chunks> TxRequest<'_, 'chunks> {
     tx_request_apis!();
 
     pub fn poll(&mut self, context: Option<&Context>) -> Result<ops::tx::Response, StreamError> {
+        let is_stopped_request = self.request.tx.as_ref().is_some_and(|tx| tx.stopped);
+
+        if let Some(error) = self.state.tx_stopped.filter(|_| is_stopped_request) {
+            // the stream may have been removed from the stream container already
+            return Ok(ops::tx::Response {
+                status: ops::Status::Reset(StreamError::stream_reset(error)),
+                ..Default::default()
+            });
+        }
+
         if self.state.tx.is_finished() {
             // return early to avoid sending a request for a stream that has been
             // removed from the stream container already
@@ -602,6 +638,10 @@ impl<'chunks> TxRequest<'_, 'chunks> {
             .expect("invalid response");
 
         self.state.tx = response.status;
+
+        if is_stopped_request {
+            self.state.tx_stopped = response.stopped_error();
+        }
 
         Ok(response)
     }

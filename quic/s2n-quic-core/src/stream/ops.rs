@@ -66,6 +66,12 @@ impl<'a> Request<'a> {
         self
     }
 
+    /// Waits until the tx stream can no longer send data
+    pub fn stopped(&mut self) -> &mut Self {
+        self.tx_mut().stopped = true;
+        self
+    }
+
     /// Requests data on the rx stream to be received into the provided slice of chunks
     pub fn receive(&mut self, chunks: &'a mut [bytes::Bytes]) -> &mut Self {
         self.rx_mut().chunks = Some(chunks);
@@ -196,6 +202,15 @@ pub mod tx {
         /// Marks the tx stream as detached, which makes the stream make progress, regardless of
         /// application observations.
         pub detached: bool,
+
+        /// Waits until the stream can no longer send data: the peer sent `STOP_SENDING`, the
+        /// stream was reset, or the stream finished and all of its data was acknowledged.
+        ///
+        /// While the stream is still sending, the response stores the waker and reports an
+        /// `Open` or `Finishing` status. A `STOP_SENDING` from the peer is reported with a
+        /// `Reset` status carrying the peer's error code; any other reset is returned as an
+        /// error. `chunks`, `finish` and `flush` are not processed when this is set.
+        pub stopped: bool,
     }
 
     /// The result of a tx request
@@ -235,6 +250,15 @@ pub mod tx {
         /// Returns the `tx` response
         pub fn tx(&self) -> Option<&Self> {
             Some(self)
+        }
+
+        /// Returns the peer's `STOP_SENDING` error code reported by a
+        /// [`Request::stopped`] request
+        pub fn stopped_error(&self) -> Option<application::Error> {
+            match self.status {
+                Status::Reset(stream::StreamError::StreamReset { error, .. }) => Some(error),
+                _ => None,
+            }
         }
     }
 }
@@ -512,6 +536,7 @@ mod tests {
                     flush: true,
                     reset: Some(reset),
                     detached: false,
+                    stopped: false,
                 }),
                 rx: Some(rx::Request {
                     chunks: Some(rx_chunks),

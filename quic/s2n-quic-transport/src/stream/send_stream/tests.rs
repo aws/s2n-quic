@@ -2854,3 +2854,159 @@ fn can_query_stream_readiness() {
         }
     }
 }
+
+/// Polls a `stopped` request on the stream
+fn poll_stopped(test_env: &mut TestEnvironment) -> Poll<Result<ops::tx::Response, StreamError>> {
+    match test_env.poll_request(ops::Request::default().stopped()) {
+        Poll::Ready(Ok(response)) => Poll::Ready(Ok(response.tx.expect("invalid response"))),
+        Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+        Poll::Pending => Poll::Pending,
+    }
+}
+
+#[test]
+fn stopped_is_woken_by_stop_sending() {
+    let mut test_env = setup_send_only_test_env();
+    let error_code = ApplicationErrorCode::new(0x10c).unwrap();
+
+    assert_eq!(poll_stopped(&mut test_env), Poll::Pending);
+
+    // progress on the stream does not complete the request
+    execute_instructions(
+        &mut test_env,
+        &[
+            Instruction::EnqueueData(VarInt::from_u32(0), 16, true),
+            Instruction::CheckDataTx(VarInt::from_u32(0), 16, false, false, pn(0)),
+            Instruction::AckPacket(pn(0), ExpectWakeup(Some(false))),
+        ],
+    );
+    assert_eq!(poll_stopped(&mut test_env), Poll::Pending);
+
+    let mut events = StreamEvents::new();
+    test_env
+        .stream
+        .on_stop_sending(
+            &StopSending {
+                stream_id: test_env.stream.stream_id.into(),
+                application_error_code: error_code.into(),
+            },
+            &mut events,
+        )
+        .unwrap();
+    assert!(events.stopped_wake.is_some());
+    assert!(events.write_wake.is_none());
+
+    for _ in 0..2 {
+        let response = poll_stopped(&mut test_env);
+        assert!(matches!(
+            response,
+            Poll::Ready(Ok(ref response)) if response.stopped_error() == Some(error_code)
+        ));
+    }
+
+    // writers still observe the reset
+    assert!(matches!(
+        test_env.poll_push(Bytes::from_static(b"1")),
+        Poll::Ready(Err(StreamError::StreamReset { error, .. })) if error == error_code
+    ));
+}
+
+#[test]
+fn stopped_does_not_replace_the_write_waiter() {
+    let mut test_env = setup_stream_test_env_with_config(TestEnvironmentConfig {
+        max_send_buffer_size: 16,
+        stream_id: StreamId::initial(endpoint::Type::Server, StreamType::Unidirectional),
+        ..Default::default()
+    });
+
+    execute_instructions(
+        &mut test_env,
+        &[
+            Instruction::EnqueueData(VarInt::from_u32(0), 16, true),
+            Instruction::EnqueueData(VarInt::from_u32(16), 1, false),
+        ],
+    );
+    assert_eq!(poll_stopped(&mut test_env), Poll::Pending);
+
+    let mut events = StreamEvents::new();
+    test_env
+        .stream
+        .on_internal_reset(connection::Error::unspecified().into(), &mut events);
+    assert!(events.write_wake.is_some());
+    assert!(events.stopped_wake.is_some());
+}
+
+#[test]
+fn stopped_resolves_once_finish_is_acknowledged() {
+    let mut test_env = setup_send_only_test_env();
+
+    assert_eq!(poll_stopped(&mut test_env), Poll::Pending);
+
+    test_env
+        .stream
+        .poll_request(ops::Request::default().finish(), None)
+        .unwrap();
+    assert!(matches!(
+        test_env.run_request(ops::Request::default().stopped(), true),
+        Ok(ref response) if response.is_pending() && response.tx().unwrap().is_finishing()
+    ));
+
+    execute_instructions(
+        &mut test_env,
+        &[
+            Instruction::CheckDataTx(VarInt::from_u32(0), 0, true, false, pn(0)),
+            Instruction::AckPacket(pn(0), ExpectWakeup(Some(true))),
+        ],
+    );
+
+    assert!(matches!(
+        poll_stopped(&mut test_env),
+        Poll::Ready(Ok(ref response)) if response.is_finished() && response.stopped_error().is_none()
+    ));
+    assert_eq!(
+        stream_interests(&["fin"]),
+        test_env.stream.get_stream_interests()
+    );
+}
+
+#[test]
+fn stopped_returns_connection_errors() {
+    let mut test_env = setup_send_only_test_env();
+
+    assert_eq!(poll_stopped(&mut test_env), Poll::Pending);
+
+    let mut events = StreamEvents::new();
+    test_env
+        .stream
+        .on_internal_reset(connection::Error::unspecified().into(), &mut events);
+    assert!(events.stopped_wake.is_some());
+
+    assert_matches!(
+        poll_stopped(&mut test_env),
+        Poll::Ready(Err(StreamError::ConnectionError { .. }))
+    );
+}
+
+#[test]
+fn stopped_returns_local_resets_as_errors() {
+    let mut test_env = setup_send_only_test_env();
+    let error_code = ApplicationErrorCode::new(1).unwrap();
+
+    execute_instructions(&mut test_env, &[Instruction::Reset(error_code, true)]);
+
+    assert!(matches!(
+        poll_stopped(&mut test_env),
+        Poll::Ready(Err(StreamError::StreamReset { error, .. })) if error == error_code
+    ));
+}
+
+#[test]
+fn stopped_without_context_does_not_wake() {
+    let mut test_env = setup_send_only_test_env();
+
+    let response = test_env
+        .run_request(ops::Request::default().stopped(), false)
+        .unwrap();
+    assert!(!response.is_pending());
+    assert!(response.tx().unwrap().is_open());
+}

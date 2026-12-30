@@ -392,6 +392,79 @@ macro_rules! impl_send_stream_api {
             let $stream = self;
             $dispatch_body
         }
+
+        /// Waits until the stream can no longer send data.
+        ///
+        /// This makes it possible to notice that the peer is no longer interested in the stream
+        /// while nothing is being sent, for example while the response to a request is still
+        /// being computed.
+        ///
+        /// # Return value
+        ///
+        /// The function returns:
+        /// - `Ok(Some(error_code))` if the peer sent a `STOP_SENDING` frame with `error_code`.
+        /// - `Ok(None)` if the stream finished and all of its data was acknowledged by the peer.
+        /// - `Err(e)` if the stream was reset in any other way, or the connection was closed.
+        ///
+        /// # Examples
+        ///
+        /// ```rust,no_run
+        /// # async fn test() -> s2n_quic::stream::Result<()> {
+        /// #   let mut stream: s2n_quic::stream::SendStream = todo!();
+        /// #   let response = async { bytes::Bytes::new() };
+        /// #
+        /// tokio::select! {
+        ///     data = response => stream.send(data).await?,
+        ///     stopped = stream.stopped() => {
+        ///         if let Some(error_code) = stopped? {
+        ///             println!("the peer stopped the stream with {error_code:?}");
+        ///         }
+        ///     }
+        /// }
+        /// #
+        /// #   Ok(())
+        /// # }
+        /// ```
+        #[inline]
+        pub async fn stopped(
+            &mut self,
+        ) -> $crate::stream::Result<Option<$crate::application::Error>> {
+            ::futures::future::poll_fn(|cx| self.poll_stopped(cx)).await
+        }
+
+        /// Polls whether the stream can no longer send data.
+        ///
+        /// # Return value
+        ///
+        /// The function returns:
+        /// - `Poll::Pending` while the stream is still sending. In this case, the caller is
+        ///   notified through the [`Waker`](core::task::Waker) on the provided
+        ///   [`Context`](core::task::Context) once one of the other results is available.
+        /// - `Poll::Ready(Ok(Some(error_code)))` if the peer sent a `STOP_SENDING` frame with
+        ///   `error_code`.
+        /// - `Poll::Ready(Ok(None))` if the stream finished and all of its data was acknowledged
+        ///   by the peer.
+        /// - `Poll::Ready(Err(e))` if the stream was reset in any other way, or the connection
+        ///   was closed.
+        #[inline]
+        pub fn poll_stopped(
+            &mut self,
+            cx: &mut core::task::Context,
+        ) -> core::task::Poll<$crate::stream::Result<Option<$crate::application::Error>>> {
+            macro_rules! $dispatch {
+                () => {
+                    Err($crate::stream::Error::non_writable()).into()
+                };
+                ($variant: expr) => {
+                    s2n_quic_core::task::waker::debug_assert_contract(cx, |cx| {
+                        $variant.poll_stopped(cx)
+                    })
+                };
+            }
+
+            let $stream = self;
+            $dispatch_body
+        }
     };
 }
 

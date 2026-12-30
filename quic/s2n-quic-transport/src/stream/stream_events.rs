@@ -14,6 +14,9 @@ pub struct StreamEvents {
     /// A task that is waiting on the writing half of the Stream that might have
     /// been woken up due to an action.
     pub write_wake: Option<Waker>,
+    /// A task that is waiting for the writing half of the Stream to stop
+    /// (see [`ops::tx::Request::stopped`](s2n_quic_core::stream::ops::tx::Request::stopped)).
+    pub stopped_wake: Option<Waker>,
 }
 
 impl StreamEvents {
@@ -29,6 +32,9 @@ impl StreamEvents {
             result += 1;
         }
         if self.write_wake.is_some() {
+            result += 1;
+        }
+        if self.stopped_wake.is_some() {
             result += 1;
         }
         result
@@ -48,6 +54,13 @@ impl StreamEvents {
         self.write_wake = Some(waker);
     }
 
+    /// Stores a [`Waker`] which was waiting for the writing half of the Stream
+    /// to stop. The [`Waker`] will get woken up by the consumer of
+    /// [`StreamEvents`].
+    pub fn store_stopped_waker(&mut self, waker: Waker) {
+        self.stopped_wake = Some(waker);
+    }
+
     /// Wakes all [`Waker`] instances that have been stored via `add_waker`.
     /// Waking the [`Waker`]s will remove them from the [`StreamEvents`]s struct.
     pub fn wake_all(&mut self) {
@@ -55,6 +68,9 @@ impl StreamEvents {
             waker.wake();
         }
         if let Some(waker) = self.write_wake.take() {
+            waker.wake();
+        }
+        if let Some(waker) = self.stopped_wake.take() {
             waker.wake();
         }
     }
