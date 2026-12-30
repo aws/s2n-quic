@@ -241,9 +241,19 @@ impl StreamFlowController {
             return;
         }
 
-        let missing_connection_window = self
-            .highest_requested_connection_flow_control_window
-            .saturating_sub(self.acquired_connection_flow_controller_window);
+        //= https://www.rfc-editor.org/rfc/rfc9000#section-4.5
+        //# A receiver MUST close the connection with an error of type
+        //# FLOW_CONTROL_ERROR if the sender violates the advertised connection
+        //# or stream data limits
+        // Never acquire connection credits beyond the peer's stream limit. The
+        // acquired window is reported as the final size of a RESET_STREAM, so
+        // it must not exceed the limit the peer advertised.
+        let target = core::cmp::min(
+            self.highest_requested_connection_flow_control_window,
+            self.max_stream_data,
+        );
+        let missing_connection_window =
+            target.saturating_sub(self.acquired_connection_flow_controller_window);
 
         if missing_connection_window > VarInt::from_u32(0) {
             // Acquire as much window from the connection as possible to satisfy
@@ -387,7 +397,9 @@ impl OutgoingDataFlowController for StreamFlowController {
         );
         self.try_acquire_connection_window();
 
-        if end_offset > self.acquired_connection_flow_controller_window {
+        if end_offset <= self.max_stream_data
+            && end_offset > self.acquired_connection_flow_controller_window
+        {
             // Can't send due to being blocked on the connection flow control window
             self.state = StreamFlowControllerState::BlockedOnConnectionWindow;
         }
