@@ -191,6 +191,21 @@ fn ignore_unknown_parameter() {
 }
 
 #[test]
+fn max_ack_delay_bound() {
+    //= https://www.rfc-editor.org/rfc/rfc9000#section-18.2
+    //# Values of 2^14 or greater are invalid.
+    // 2^14 itself is invalid
+    let encoded = [0x0b, 0x04, 0x80, 0x00, 0x40, 0x00];
+    let decoder = DecoderBuffer::new(&encoded);
+    assert!(ServerTransportParameters::decode(decoder).is_err());
+
+    // 2^14 - 1 is accepted
+    let encoded = [0x0b, 0x04, 0x80, 0x00, 0x3f, 0xff];
+    let decoder = DecoderBuffer::new(&encoded);
+    assert!(ServerTransportParameters::decode(decoder).is_ok());
+}
+
+#[test]
 fn compute_data_window_test() {
     assert_eq!(
         *compute_data_window(150, Duration::from_millis(10), 1),
