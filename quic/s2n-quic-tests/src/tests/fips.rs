@@ -15,8 +15,8 @@ fn test_policy(policy: &security::Policy) {
                 .set_application_protocol_preference(["h3"])?
                 .set_security_policy(policy)?
                 .load_pem(
-                    certificates::CERT_PEM.as_bytes(),
-                    certificates::KEY_PEM.as_bytes(),
+                    certificates::ECDSA_P256_CERT_PEM.as_bytes(),
+                    certificates::ECDSA_P256_KEY_PEM.as_bytes(),
                 )?;
 
             builder.build()?
@@ -35,7 +35,7 @@ fn test_policy(policy: &security::Policy) {
                 .enable_quic()?
                 .set_application_protocol_preference(["h3"])?
                 .set_security_policy(policy)?
-                .trust_pem(certificates::CERT_PEM.as_bytes())?;
+                .trust_pem(certificates::ECDSA_P256_CERT_PEM.as_bytes())?;
 
             builder.build()?
         });
@@ -163,8 +163,8 @@ mod retry {
                     .set_application_protocol_preference(["h3"])?
                     .set_security_policy(&policy)?
                     .load_pem(
-                        certificates::CERT_PEM.as_bytes(),
-                        certificates::KEY_PEM.as_bytes(),
+                        certificates::ECDSA_P256_CERT_PEM.as_bytes(),
+                        certificates::ECDSA_P256_KEY_PEM.as_bytes(),
                     )?;
 
                 builder.build()?
@@ -191,7 +191,7 @@ mod retry {
                     .enable_quic()?
                     .set_application_protocol_preference(["h3"])?
                     .set_security_policy(&policy)?
-                    .trust_pem(certificates::CERT_PEM.as_bytes())?;
+                    .trust_pem(certificates::ECDSA_P256_CERT_PEM.as_bytes())?;
 
                 builder.build()?
             });

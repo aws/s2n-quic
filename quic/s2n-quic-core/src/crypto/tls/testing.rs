@@ -54,6 +54,13 @@ pub mod certificates {
     pem!(CERT_PKCS1_PEM, "cert_pkcs1.pem");
     der!(KEY_DER, "key.der");
     der!(CERT_DER, "cert.der");
+
+    // Certificate and Key for the tests that need ECDSA P-256, whatever type the default
+    // certificate above has.
+    pem!(ECDSA_P256_KEY_PEM, "ecdsa_p256_key.pem");
+    pem!(ECDSA_P256_CERT_PEM, "ecdsa_p256_cert.pem");
+    der!(ECDSA_P256_KEY_DER, "ecdsa_p256_key.der");
+
     pem!(UNTRUSTED_CERT_PEM, "untrusted_cert.pem");
     pem!(UNTRUSTED_KEY_PEM, "untrusted_key.pem");
 

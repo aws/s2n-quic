@@ -20,9 +20,9 @@ struct Case {
 /// Self-signed ECDSA P-256, the certificate most of this test suite uses.
 const ECDSA_P256: Case = Case {
     name: "ECDSA P-256",
-    server_cert: certificates::CERT_PEM,
-    server_key: certificates::KEY_PEM,
-    client_trust: certificates::CERT_PEM,
+    server_cert: certificates::ECDSA_P256_CERT_PEM,
+    server_key: certificates::ECDSA_P256_KEY_PEM,
+    client_trust: certificates::ECDSA_P256_CERT_PEM,
     expected: "ecdsa_secp256r1_sha256",
 };
 
@@ -158,8 +158,8 @@ fn signature_scheme_is_absent_on_resumed_h3_connections() {
         let server = Server::builder()
             .with_io(handle.builder().build()?)?
             .with_tls(build_server_resumption_provider(
-                certificates::CERT_PEM,
-                certificates::KEY_PEM,
+                certificates::ECDSA_P256_CERT_PEM,
+                certificates::ECDSA_P256_KEY_PEM,
             )?)?
             .with_event(tracing_events(true, model.clone()))?
             .start()?;
@@ -168,7 +168,7 @@ fn signature_scheme_is_absent_on_resumed_h3_connections() {
         let client = Client::builder()
             .with_io(handle.builder().build()?)?
             .with_tls(build_client_resumption_provider(
-                certificates::CERT_PEM,
+                certificates::ECDSA_P256_CERT_PEM,
                 &handler,
             )?)?
             .with_event(full.subscriber(model.clone()))?
@@ -203,7 +203,7 @@ fn signature_scheme_is_absent_on_resumed_h3_connections() {
         let client = Client::builder()
             .with_io(handle.builder().build()?)?
             .with_tls(build_client_resumption_provider(
-                certificates::CERT_PEM,
+                certificates::ECDSA_P256_CERT_PEM,
                 &handler,
             )?)?
             .with_event(resumed.subscriber(model.clone()))?
