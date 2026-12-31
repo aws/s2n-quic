@@ -26,11 +26,17 @@ fn client_config() -> s2n_tls::config::Config {
 }
 
 fn server_config() -> s2n_tls::config::Config {
+    server_config_with_client_auth(s2n_tls::enums::ClientAuthType::Required)
+}
+
+fn server_config_with_client_auth(
+    client_auth: s2n_tls::enums::ClientAuthType,
+) -> s2n_tls::config::Config {
     let mut server_config = s2n_tls::config::Builder::new();
     server_config
         .with_system_certs(false)
         .unwrap()
-        .set_client_auth_type(s2n_tls::enums::ClientAuthType::Required)
+        .set_client_auth_type(client_auth)
         .unwrap()
         .set_verify_host_callback(VerifyHostNameClientCertVerifier::new("qlaws.qlaws"))
         .unwrap()
@@ -143,6 +149,12 @@ fn dc_client() -> Client<crate::psk::client::Provider, crate::event::tracing::Su
 
 async fn dc_server(
 ) -> crate::stream::server::tokio::Server<DummyHandshake, crate::event::tracing::Subscriber> {
+    dc_server_with_config(server_config()).await
+}
+
+async fn dc_server_with_config(
+    config: s2n_tls::config::Config,
+) -> crate::stream::server::tokio::Server<DummyHandshake, crate::event::tracing::Subscriber> {
     let map = crate::path::secret::Map::new(
         crate::path::secret::stateless_reset::Signer::new(b"default"),
         50,
@@ -171,7 +183,7 @@ async fn dc_server(
                     .build()
                     .unwrap(),
             ),
-            Arc::new(server_config()),
+            Arc::new(config),
         ))
         .build(handshake, crate::event::tracing::Subscriber::default())
         .unwrap()
@@ -601,13 +613,12 @@ async fn detect_synthetic(random: &[u8; 32]) -> bool {
         )
         .unwrap(),
     );
-    let mut connection =
-        crate::stream::tls::S2nTlsConnection::from_connection(socket, conn).unwrap();
+    let mut connection = crate::stream::tls::S2nTlsConnection::from_connection(conn).unwrap();
 
     let buffer = crate::msg::recv::Message::new_from_packet(client_hello_record(random), addr);
     // The handshake is expected to fail (we never send a complete handshake / the peer is gone),
     // but s2n-tls parses and stores the client random first, which is what `is_synthetic` reads.
-    let _ = connection.negotiate(Some(buffer)).await;
+    let _ = connection.negotiate(&socket, Some(buffer)).await;
 
     connection.is_synthetic()
 }
@@ -770,4 +781,166 @@ impl VerifyHostNameClientCertVerifier {
             host_name: host_name.to_string(),
         }
     }
+}
+
+#[tokio::test]
+async fn tls_without_client_certificate() {
+    let endpoint = dc_server_with_config(server_config_with_client_auth(
+        s2n_tls::enums::ClientAuthType::None,
+    ))
+    .await;
+    let client = dc_client();
+    let config = client_config();
+    let (client, server) = tokio::join!(
+        client.connect_tls(
+            endpoint.acceptor_addr().unwrap(),
+            Name::from_static("qlaws.qlaws"),
+            &config,
+        ),
+        endpoint.accept(),
+    );
+    let mut client = client.unwrap();
+    let (mut server, _) = server.unwrap();
+    assert!(client.peer_cert_chain().is_some());
+    assert!(server.peer_cert_chain().is_none());
+
+    client.write_all(b"hello").await.unwrap();
+    let mut received = [0; 5];
+    server.read_exact(&mut received).await.unwrap();
+    assert_eq!(&received, b"hello");
+}
+
+/// One end of an in-memory connection, for driving s2n-tls through the I/O traits.
+struct MemoryPeer {
+    incoming: std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<u8>>>,
+    outgoing: std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<u8>>>,
+}
+
+impl MemoryPeer {
+    fn pair() -> (Self, Self) {
+        let a = std::rc::Rc::new(std::cell::RefCell::new(Default::default()));
+        let b = std::rc::Rc::new(std::cell::RefCell::new(Default::default()));
+        (
+            Self {
+                incoming: a.clone(),
+                outgoing: b.clone(),
+            },
+            Self {
+                incoming: b,
+                outgoing: a,
+            },
+        )
+    }
+}
+
+impl super::TlsRead for MemoryPeer {
+    fn read(&mut self, buf: &mut tokio::io::ReadBuf<'_>) -> std::io::Result<()> {
+        let mut incoming = self.incoming.borrow_mut();
+        if incoming.is_empty() {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        let n = buf.remaining().min(incoming.len());
+        let bytes = incoming.drain(..n).collect::<Vec<u8>>();
+        buf.put_slice(&bytes);
+        Ok(())
+    }
+}
+
+impl super::TlsWrite for MemoryPeer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.outgoing.borrow_mut().extend(buf);
+        Ok(buf.len())
+    }
+}
+
+#[test]
+fn handshake_and_transfer_over_memory() {
+    use s2n_tls::{connection::Builder, enums::Mode};
+    use std::task::{Poll, Waker};
+
+    let mut client = client_config().build_connection(Mode::Client).unwrap();
+    client.set_server_name("qlaws.qlaws").unwrap();
+    let mut client = super::S2nTlsConnection::from_connection(Box::new(client)).unwrap();
+    let server = server_config().build_connection(Mode::Server).unwrap();
+    let mut server = super::S2nTlsConnection::from_connection(Box::new(server)).unwrap();
+    let (mut client_peer, mut server_peer) = MemoryPeer::pair();
+    let waker = Waker::noop();
+
+    // Each side pends until the other has written its next flight.
+    let mut done = (false, false);
+    for _ in 0..16 {
+        if !done.0 {
+            done.0 = matches!(
+                client.poll_negotiate(&mut client_peer, waker),
+                Poll::Ready(Ok(()))
+            );
+        }
+        if !done.1 {
+            done.1 = matches!(
+                server.poll_negotiate(&mut server_peer, waker),
+                Poll::Ready(Ok(()))
+            );
+        }
+        if done == (true, true) {
+            break;
+        }
+    }
+    assert_eq!(done, (true, true), "handshake should finish");
+    assert_eq!(server.protocol(), Some(s2n_tls::enums::Version::TLS13));
+    assert!(server.peer_cert_chain().is_some());
+
+    // A read with no data pends rather than failing.
+    let mut received = [0u8; 32];
+    assert!(server
+        .poll_recv(&mut server_peer, &mut received)
+        .is_pending());
+
+    assert!(matches!(
+        client.poll_send(&mut client_peer, b"through memory"),
+        Poll::Ready(Ok(14))
+    ));
+    let Poll::Ready(Ok(n)) = server.poll_recv(&mut server_peer, &mut received) else {
+        panic!("the server should receive the data");
+    };
+    assert_eq!(&received[..n], b"through memory");
+
+    assert!(matches!(
+        client.poll_shutdown_send(&mut client_peer),
+        Poll::Ready(Ok(()))
+    ));
+    assert!(matches!(
+        server.poll_recv(&mut server_peer, &mut received),
+        Poll::Ready(Ok(0))
+    ));
+}
+
+/// Accepts nothing without blocking, which s2n-tls would otherwise retry forever.
+struct ZeroWriter;
+
+impl super::TlsRead for ZeroWriter {
+    fn read(&mut self, _buf: &mut tokio::io::ReadBuf<'_>) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::WouldBlock.into())
+    }
+}
+
+impl super::TlsWrite for ZeroWriter {
+    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+        Ok(0)
+    }
+}
+
+#[test]
+fn zero_length_write_is_an_error() {
+    use s2n_tls::{connection::Builder, enums::Mode};
+    use std::task::{Poll, Waker};
+
+    let mut client = client_config().build_connection(Mode::Client).unwrap();
+    client.set_server_name("qlaws.qlaws").unwrap();
+    let mut client = super::S2nTlsConnection::from_connection(Box::new(client)).unwrap();
+
+    // The client's first step is writing its ClientHello.
+    assert!(matches!(
+        client.poll_negotiate(&mut ZeroWriter, Waker::noop()),
+        Poll::Ready(Err(_))
+    ));
 }

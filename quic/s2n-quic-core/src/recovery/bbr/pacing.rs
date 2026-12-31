@@ -116,11 +116,12 @@ impl Pacer {
         const SEND_QUANTUM_THRESHOLD: Bandwidth =
             Bandwidth::new(1_200_000 / 8, Duration::from_secs(1));
 
+        // Widen before multiplying so the result is correct for the full u16 range
         let floor = if self.pacing_rate < SEND_QUANTUM_THRESHOLD {
-            max_datagram_size
+            max_datagram_size as usize
         } else {
-            max_datagram_size * 2
-        } as usize;
+            max_datagram_size as usize * 2
+        };
 
         let send_quantum = (self.pacing_rate * Duration::from_millis(1)) as usize;
         self.send_quantum = send_quantum
@@ -318,6 +319,24 @@ mod tests {
         // send_quantum = min(100000, 12_000) = 12_000
         // send_quantum = max(12_000, 2 * MINIMUM_MAX_DATAGRAM_SIZE) = 12_000
         assert_eq!(12_000, pacer.send_quantum);
+    }
+
+    #[test]
+    fn set_send_quantum_large_max_datagram_size() {
+        // Datagram sizes where 2 * max_datagram_size no longer fits in a u16
+        for max_datagram_size in [32_768, 33_489, 65_507, u16::MAX] {
+            let mut pacer = Pacer::new(max_datagram_size, &Default::default());
+
+            // pacing_rate < 1.2 Mbps, floor = max_datagram_size
+            pacer.pacing_rate = Bandwidth::new(1_100_000 / 8, Duration::from_secs(1));
+            pacer.set_send_quantum(max_datagram_size);
+            assert_eq!(max_datagram_size as usize, pacer.send_quantum);
+
+            // pacing_rate = 1.2 Mbps, floor = 2 * max_datagram_size
+            pacer.pacing_rate = Bandwidth::new(1_200_000 / 8, Duration::from_secs(1));
+            pacer.set_send_quantum(max_datagram_size);
+            assert_eq!(2 * max_datagram_size as usize, pacer.send_quantum);
+        }
     }
 
     #[test]

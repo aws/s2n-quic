@@ -558,6 +558,145 @@ fn reset_errors_if_final_size_contradicts_fin_size() {
 }
 
 #[test]
+fn reset_errors_if_final_size_is_smaller_than_data_received_after_entering_stopping_state() {
+    for final_size in &[100, 101, 150, 199] {
+        let mut test_env = setup_receive_only_test_env();
+
+        // [0, 100) arrives while `Receiving`
+        test_env.feed_data(VarInt::from_u32(0), 100);
+
+        // The high-water mark is 100 when entering `Stopping`, and the buffer is cleared
+        assert!(test_env
+            .stop_sending(ApplicationErrorCode::new(0x1234_5678).unwrap())
+            .is_ok());
+        assert!(matches!(
+            test_env.stream.receive_stream.state,
+            ReceiveStreamState::Stopping { .. }
+        ));
+
+        // [100, 200) was sent before the peer saw STOP_SENDING
+        let mut events = StreamEvents::new();
+        assert!(test_env
+            .stream
+            .on_data(
+                &stream_data(
+                    test_env.stream.stream_id,
+                    VarInt::from_u32(100),
+                    &[0u8; 100][..],
+                    false,
+                ),
+                &mut events,
+            )
+            .is_ok());
+
+        // A final size covering the first chunk, but not the second, is invalid
+        let reset_frame = ResetStream {
+            stream_id: test_env.stream.stream_id.into(),
+            application_error_code: VarInt::from_u8(0),
+            final_size: VarInt::new(*final_size).unwrap(),
+        };
+        let mut events = StreamEvents::new();
+        assert_is_transport_error(
+            test_env.stream.on_reset(&reset_frame, &mut events),
+            TransportError::FINAL_SIZE_ERROR,
+        );
+    }
+}
+
+#[test]
+fn reset_is_accepted_if_final_size_covers_data_received_after_entering_stopping_state() {
+    let mut test_env = setup_receive_only_test_env();
+
+    test_env.feed_data(VarInt::from_u32(0), 100);
+    assert!(test_env
+        .stop_sending(ApplicationErrorCode::new(0x1234_5678).unwrap())
+        .is_ok());
+
+    let mut events = StreamEvents::new();
+    assert!(test_env
+        .stream
+        .on_data(
+            &stream_data(
+                test_env.stream.stream_id,
+                VarInt::from_u32(100),
+                &[0u8; 100][..],
+                false,
+            ),
+            &mut events,
+        )
+        .is_ok());
+
+    // Exactly the received size is valid
+    let reset_frame = ResetStream {
+        stream_id: test_env.stream.stream_id.into(),
+        application_error_code: VarInt::from_u8(0),
+        final_size: VarInt::from_u32(200),
+    };
+    let mut events = StreamEvents::new();
+    assert!(test_env.stream.on_reset(&reset_frame, &mut events).is_ok());
+}
+
+#[test]
+fn reset_with_larger_final_size_is_accepted_after_non_fin_data_in_stopping_state() {
+    // The largest value is the initial stream receive window; anything beyond that
+    // would be a flow control error
+    for final_size in &[
+        201u32,
+        300,
+        TestEnvironment::DEFAULT_INITIAL_RECEIVE_WINDOW as u32,
+    ] {
+        let mut test_env = setup_receive_only_test_env();
+
+        test_env.feed_data(VarInt::from_u32(0), 100);
+        assert!(test_env
+            .stop_sending(ApplicationErrorCode::new(0x1234_5678).unwrap())
+            .is_ok());
+        assert!(matches!(
+            test_env.stream.receive_stream.state,
+            ReceiveStreamState::Stopping { .. }
+        ));
+
+        // [100, 200) without FIN was sent before the peer saw STOP_SENDING
+        let mut events = StreamEvents::new();
+        assert!(test_env
+            .stream
+            .on_data(
+                &stream_data(
+                    test_env.stream.stream_id,
+                    VarInt::from_u32(100),
+                    &[0u8; 100][..],
+                    false,
+                ),
+                &mut events,
+            )
+            .is_ok());
+
+        // Data without FIN does not establish a final size
+        assert_eq!(None, test_env.stream.receive_stream.final_size);
+
+        // The peer may have sent more data which is still in flight, so a final size
+        // beyond the highest received offset is valid
+        let reset_frame = ResetStream {
+            stream_id: test_env.stream.stream_id.into(),
+            application_error_code: VarInt::from_u8(0),
+            final_size: VarInt::from_u32(*final_size),
+        };
+        let mut events = StreamEvents::new();
+        assert!(test_env.stream.on_reset(&reset_frame, &mut events).is_ok());
+        assert!(matches!(
+            test_env.stream.receive_stream.state,
+            ReceiveStreamState::Reset(_)
+        ));
+
+        // The final size is now established by the RESET_STREAM
+        assert_eq!(
+            Some(*final_size as u64),
+            test_env.stream.receive_stream.final_size
+        );
+    }
+}
+
+#[test]
 fn reset_has_no_impact_if_all_data_had_been_received() {
     for data_is_consumed in &[false, true] {
         let mut test_env = setup_receive_only_test_env();
@@ -588,8 +727,8 @@ fn reset_has_no_impact_if_all_data_had_been_received() {
         let reset_frame = ResetStream {
             stream_id: test_env.stream.stream_id.into(),
             application_error_code: VarInt::from_u8(0),
-            final_size: VarInt::new(test_env.stream.receive_stream.receive_buffer.len() as u64)
-                .unwrap(),
+            // the final size matches the FIN, regardless of whether data was consumed
+            final_size: VarInt::from_u8(4),
         };
         let mut events = StreamEvents::new();
         assert!(test_env.stream.on_reset(&reset_frame, &mut events).is_ok());
@@ -610,6 +749,456 @@ fn reset_has_no_impact_if_all_data_had_been_received() {
             test_env.stream.get_stream_interests()
         );
     }
+}
+
+#[test]
+fn reset_errors_if_final_size_is_smaller_than_received_data() {
+    for final_size in &[0, 1, 399, 799] {
+        let mut test_env = setup_receive_only_test_env();
+
+        // No FIN has been received, so the final size is not yet known
+        test_env.feed_data(VarInt::from_u32(0), 800);
+
+        let reset_frame = ResetStream {
+            stream_id: test_env.stream.stream_id.into(),
+            application_error_code: VarInt::from_u8(0),
+            final_size: VarInt::new(*final_size).unwrap(),
+        };
+
+        let mut events = StreamEvents::new();
+        assert_is_transport_error(
+            test_env.stream.on_reset(&reset_frame, &mut events),
+            TransportError::FINAL_SIZE_ERROR,
+        );
+        events.wake_all();
+    }
+}
+
+#[test]
+fn reset_errors_if_final_size_is_smaller_than_out_of_order_data() {
+    let mut test_env = setup_receive_only_test_env();
+
+    // Data with a gap before it: [0, 100) is missing
+    test_env.feed_data(VarInt::from_u32(100), 100);
+
+    let reset_frame = ResetStream {
+        stream_id: test_env.stream.stream_id.into(),
+        application_error_code: VarInt::from_u8(0),
+        final_size: VarInt::from_u8(50),
+    };
+
+    let mut events = StreamEvents::new();
+    assert_is_transport_error(
+        test_env.stream.on_reset(&reset_frame, &mut events),
+        TransportError::FINAL_SIZE_ERROR,
+    );
+    events.wake_all();
+}
+
+#[test]
+fn reset_errors_if_final_size_is_smaller_than_received_data_in_stopping_state() {
+    for final_size in &[0, 1, 399, 799] {
+        let mut test_env = setup_receive_only_test_env();
+
+        test_env.feed_data(VarInt::from_u32(0), 800);
+
+        // Transition to the Stopping state; this clears the receive buffer
+        assert!(test_env
+            .stop_sending(ApplicationErrorCode::new(0x1234_5678).unwrap())
+            .is_ok());
+        assert!(matches!(
+            test_env.stream.receive_stream.state,
+            ReceiveStreamState::Stopping { .. }
+        ));
+
+        let reset_frame = ResetStream {
+            stream_id: test_env.stream.stream_id.into(),
+            application_error_code: VarInt::from_u8(0),
+            final_size: VarInt::new(*final_size).unwrap(),
+        };
+
+        let mut events = StreamEvents::new();
+        assert_is_transport_error(
+            test_env.stream.on_reset(&reset_frame, &mut events),
+            TransportError::FINAL_SIZE_ERROR,
+        );
+        events.wake_all();
+    }
+}
+
+#[test]
+fn reset_errors_if_final_size_is_smaller_than_out_of_order_data_in_stopping_state() {
+    let mut test_env = setup_receive_only_test_env();
+
+    // [0, 100) is missing, so the contiguous received length is 0
+    test_env.feed_data(VarInt::from_u32(100), 100);
+
+    assert!(test_env
+        .stop_sending(ApplicationErrorCode::new(0x1234_5678).unwrap())
+        .is_ok());
+    assert!(matches!(
+        test_env.stream.receive_stream.state,
+        ReceiveStreamState::Stopping { .. }
+    ));
+
+    let reset_frame = ResetStream {
+        stream_id: test_env.stream.stream_id.into(),
+        application_error_code: VarInt::from_u8(0),
+        final_size: VarInt::from_u8(50),
+    };
+
+    let mut events = StreamEvents::new();
+    assert_is_transport_error(
+        test_env.stream.on_reset(&reset_frame, &mut events),
+        TransportError::FINAL_SIZE_ERROR,
+    );
+    events.wake_all();
+}
+
+#[test]
+fn reset_errors_if_final_size_changes_after_all_data_was_read() {
+    let mut test_env = setup_receive_only_test_env();
+
+    test_env.feed_data(VarInt::from_u32(0), 800);
+    let mut events = StreamEvents::new();
+    assert!(test_env
+        .stream
+        .on_data(
+            &stream_data(test_env.stream.stream_id, VarInt::from_u32(800), &[], true),
+            &mut events
+        )
+        .is_ok());
+    assert_eq!(800, test_env.consume_all_data());
+    assert_eq!(
+        test_env.stream.receive_stream.state,
+        ReceiveStreamState::DataRead
+    );
+
+    for final_size in &[0, 400, 799, 801] {
+        let reset_frame = ResetStream {
+            stream_id: test_env.stream.stream_id.into(),
+            application_error_code: VarInt::from_u8(0),
+            final_size: VarInt::new(*final_size).unwrap(),
+        };
+        let mut events = StreamEvents::new();
+        assert_is_transport_error(
+            test_env.stream.on_reset(&reset_frame, &mut events),
+            TransportError::FINAL_SIZE_ERROR,
+        );
+    }
+
+    // A reset with the matching final size is still ignored
+    let reset_frame = ResetStream {
+        stream_id: test_env.stream.stream_id.into(),
+        application_error_code: VarInt::from_u8(0),
+        final_size: VarInt::from_u32(800),
+    };
+    let mut events = StreamEvents::new();
+    assert!(test_env.stream.on_reset(&reset_frame, &mut events).is_ok());
+}
+
+#[test]
+fn reset_errors_if_final_size_changes_after_previous_reset() {
+    let mut test_env = setup_receive_only_test_env();
+
+    let reset = |test_env: &mut TestEnvironment, final_size: u32| {
+        let reset_frame = ResetStream {
+            stream_id: test_env.stream.stream_id.into(),
+            application_error_code: VarInt::from_u8(0),
+            final_size: VarInt::from_u32(final_size),
+        };
+        let mut events = StreamEvents::new();
+        test_env.stream.on_reset(&reset_frame, &mut events)
+    };
+
+    assert!(reset(&mut test_env, 800).is_ok());
+    assert!(matches!(
+        test_env.stream.receive_stream.state,
+        ReceiveStreamState::Reset(_)
+    ));
+
+    for final_size in &[0, 400, 799, 801] {
+        assert_is_transport_error(
+            reset(&mut test_env, *final_size),
+            TransportError::FINAL_SIZE_ERROR,
+        );
+    }
+
+    // A duplicate reset with the same final size is still accepted
+    assert!(reset(&mut test_env, 800).is_ok());
+}
+
+//= https://www.rfc-editor.org/rfc/rfc9000#section-4.5
+//= type=test
+//# Once a final size for a stream is known, it cannot change.
+#[test]
+fn reset_errors_if_final_size_differs_from_fin_received_before_entering_stopping_state() {
+    let no_data: &[u8] = &[];
+
+    // Sizes that differ from the FIN size of 800. The larger values pass the
+    // "final size >= highest received offset" check, so only the known final size
+    // can reject them.
+    for final_size in &[799u32, 801, 1000, 10_000] {
+        let mut test_env = setup_receive_only_test_env();
+
+        // [0, 100) is missing, so the stream can't finish and STOP_SENDING
+        // will transition to `Stopping`
+        test_env.feed_data(VarInt::from_u32(100), 700);
+
+        // The FIN establishes a final size of 800 while in `Receiving`
+        let mut events = StreamEvents::new();
+        assert!(test_env
+            .stream
+            .on_data(
+                &stream_data(
+                    test_env.stream.stream_id,
+                    VarInt::from_u32(800),
+                    no_data,
+                    true
+                ),
+                &mut events
+            )
+            .is_ok());
+        assert_eq!(Some(800), test_env.stream.receive_stream.final_size);
+
+        // STOP_SENDING clears the receive buffer, but the known final size must survive
+        assert!(test_env
+            .stop_sending(ApplicationErrorCode::new(0x1234_5678).unwrap())
+            .is_ok());
+        assert!(matches!(
+            test_env.stream.receive_stream.state,
+            ReceiveStreamState::Stopping { .. }
+        ));
+        assert_eq!(Some(800), test_env.stream.receive_stream.final_size);
+
+        // The peer replies to STOP_SENDING with a RESET_STREAM claiming a different size
+        let reset_frame = ResetStream {
+            stream_id: test_env.stream.stream_id.into(),
+            application_error_code: VarInt::from_u8(0),
+            final_size: VarInt::from_u32(*final_size),
+        };
+        let mut events = StreamEvents::new();
+        assert_is_transport_error(
+            test_env.stream.on_reset(&reset_frame, &mut events),
+            TransportError::FINAL_SIZE_ERROR,
+        );
+
+        // The rejected reset must not have moved the stream to `Reset` or
+        // overwritten the known final size
+        assert!(matches!(
+            test_env.stream.receive_stream.state,
+            ReceiveStreamState::Stopping { .. }
+        ));
+        assert_eq!(Some(800), test_env.stream.receive_stream.final_size);
+
+        // A RESET_STREAM that matches the FIN size is still accepted
+        let reset_frame = ResetStream {
+            stream_id: test_env.stream.stream_id.into(),
+            application_error_code: VarInt::from_u8(0),
+            final_size: VarInt::from_u32(800),
+        };
+        let mut events = StreamEvents::new();
+        assert!(test_env.stream.on_reset(&reset_frame, &mut events).is_ok());
+        assert!(matches!(
+            test_env.stream.receive_stream.state,
+            ReceiveStreamState::Reset(_)
+        ));
+        assert_eq!(Some(800), test_env.stream.receive_stream.final_size);
+    }
+}
+
+#[test]
+fn fin_matching_previous_fin_is_accepted_in_stopping_state() {
+    let mut test_env = setup_receive_only_test_env();
+    let no_data: &[u8] = &[];
+
+    test_env.feed_data(VarInt::from_u32(100), 700);
+    let fin = stream_data(
+        test_env.stream.stream_id,
+        VarInt::from_u32(800),
+        no_data,
+        true,
+    );
+    let mut events = StreamEvents::new();
+    assert!(test_env.stream.on_data(&fin, &mut events).is_ok());
+
+    assert!(test_env
+        .stop_sending(ApplicationErrorCode::new(0x1234_5678).unwrap())
+        .is_ok());
+
+    // A retransmitted FIN with the same final size is not an error
+    let mut events = StreamEvents::new();
+    assert!(test_env.stream.on_data(&fin, &mut events).is_ok());
+}
+
+//= https://www.rfc-editor.org/rfc/rfc9000#section-4.5
+//= type=test
+//# If a RESET_STREAM or STREAM frame is received indicating a change in
+//# the final size for the stream, an endpoint SHOULD respond with an
+//# error of type FINAL_SIZE_ERROR; see Section 11 for details on error
+//# handling.
+#[test]
+fn fin_contradicting_previous_fin_errors_in_stopping_state() {
+    let no_data: &[u8] = &[];
+    let data: &[u8] = &[0u8; 100];
+
+    // (offset, data) pairs for FIN frames which end at a size other than 800
+    let conflicting_fins: &[(u32, &[u8])] = &[
+        // An empty FIN with a larger final size
+        (900, no_data),
+        // An empty FIN with a smaller final size
+        (799, no_data),
+        // A FIN carrying data [800, 900)
+        (800, data),
+    ];
+
+    // Whether the first FIN arrives in `Receiving` or after entering `Stopping`
+    for fin_before_stopping in &[true, false] {
+        for &(offset, payload) in conflicting_fins {
+            let mut test_env = setup_receive_only_test_env();
+
+            // [0, 100) is missing, so the stream can't finish and STOP_SENDING
+            // will transition to `Stopping`
+            test_env.feed_data(VarInt::from_u32(100), 700);
+
+            let first_fin = stream_data(
+                test_env.stream.stream_id,
+                VarInt::from_u32(800),
+                no_data,
+                true,
+            );
+
+            if *fin_before_stopping {
+                let mut events = StreamEvents::new();
+                assert!(test_env.stream.on_data(&first_fin, &mut events).is_ok());
+            }
+
+            assert!(test_env
+                .stop_sending(ApplicationErrorCode::new(0x1234_5678).unwrap())
+                .is_ok());
+            assert!(matches!(
+                test_env.stream.receive_stream.state,
+                ReceiveStreamState::Stopping { .. }
+            ));
+
+            if !*fin_before_stopping {
+                let mut events = StreamEvents::new();
+                assert!(test_env.stream.on_data(&first_fin, &mut events).is_ok());
+            }
+
+            // Either way, the final size of 800 is now known
+            assert_eq!(Some(800), test_env.stream.receive_stream.final_size);
+
+            let conflicting_fin = stream_data(
+                test_env.stream.stream_id,
+                VarInt::from_u32(offset),
+                payload,
+                true,
+            );
+            let mut events = StreamEvents::new();
+            assert_is_transport_error(
+                test_env.stream.on_data(&conflicting_fin, &mut events),
+                TransportError::FINAL_SIZE_ERROR,
+            );
+
+            // The conflicting FIN must not have replaced the known final size
+            assert_eq!(Some(800), test_env.stream.receive_stream.final_size);
+        }
+    }
+}
+
+#[test]
+fn first_fin_below_highest_received_errors_in_stopping_state() {
+    let mut test_env = setup_receive_only_test_env();
+    let no_data: &[u8] = &[];
+
+    // Receive [100, 800) without establishing a final size.
+    test_env.feed_data(VarInt::from_u32(100), 700);
+    assert!(test_env.stop_sending(ApplicationErrorCode::UNKNOWN).is_ok());
+    assert!(matches!(
+        test_env.stream.receive_stream.state,
+        ReceiveStreamState::Stopping { .. }
+    ));
+
+    let fin = stream_data(
+        test_env.stream.stream_id,
+        VarInt::from_u32(799),
+        no_data,
+        true,
+    );
+    let mut events = StreamEvents::new();
+    assert_is_transport_error(
+        test_env.stream.on_data(&fin, &mut events),
+        TransportError::FINAL_SIZE_ERROR,
+    );
+}
+
+#[test]
+fn non_fin_data_beyond_final_size_errors_in_stopping_state() {
+    let mut test_env = setup_receive_only_test_env();
+    let no_data: &[u8] = &[];
+    let data: &[u8] = &[0];
+
+    assert!(test_env.stop_sending(ApplicationErrorCode::UNKNOWN).is_ok());
+    assert!(matches!(
+        test_env.stream.receive_stream.state,
+        ReceiveStreamState::Stopping { .. }
+    ));
+
+    let fin = stream_data(
+        test_env.stream.stream_id,
+        VarInt::from_u32(800),
+        no_data,
+        true,
+    );
+    let mut events = StreamEvents::new();
+    assert!(test_env.stream.on_data(&fin, &mut events).is_ok());
+    assert_eq!(Some(800), test_env.stream.receive_stream.final_size);
+
+    let frame = stream_data(
+        test_env.stream.stream_id,
+        VarInt::from_u32(800),
+        data,
+        false,
+    );
+    let mut events = StreamEvents::new();
+    assert_is_transport_error(
+        test_env.stream.on_data(&frame, &mut events),
+        TransportError::FINAL_SIZE_ERROR,
+    );
+}
+
+#[test]
+fn first_fin_in_stopping_state_acquires_connection_flow_control_window() {
+    let test_env_config = conn_flow_control_test_env_config();
+    let mut test_env = setup_stream_test_env_with_config(test_env_config);
+    let no_data: &[u8] = &[];
+
+    test_env.feed_data(VarInt::from_u32(0), 2000);
+    assert!(test_env.stop_sending(ApplicationErrorCode::UNKNOWN).is_ok());
+    assert!(matches!(
+        test_env.stream.receive_stream.state,
+        ReceiveStreamState::Stopping { .. }
+    ));
+
+    // The final size becomes known through this FIN, so it must still be accounted for
+    // in the connection flow control window, even though it records `final_size`.
+    let mut events = StreamEvents::new();
+    assert_is_transport_error(
+        test_env.stream.on_data(
+            &stream_data(
+                test_env.stream.stream_id,
+                // STOP_SENDING released the 2000 acquired bytes, so the connection can
+                // take another full window on top of them
+                VarInt::new(2000 + test_env_config.initial_connection_receive_window_size + 1)
+                    .unwrap(),
+                no_data,
+                true,
+            ),
+            &mut events,
+        ),
+        TransportError::FLOW_CONTROL_ERROR,
+    );
 }
 
 #[test]
@@ -1724,8 +2313,8 @@ fn do_not_send_flow_control_update_if_stream_is_reset_or_eof() {
             let reset_frame = ResetStream {
                 stream_id: test_env.stream.stream_id.into(),
                 application_error_code: VarInt::from_u8(0),
-                final_size: VarInt::new(test_env.stream.receive_stream.receive_buffer.len() as u64)
-                    .unwrap(),
+                // The final size must cover all data that was already received
+                final_size: VarInt::new(to_write).unwrap(),
             };
             let mut events = StreamEvents::new();
             assert!(test_env.stream.on_reset(&reset_frame, &mut events).is_ok());
@@ -2731,4 +3320,214 @@ fn receiving_into_non_empty_buffers_returns_an_error() {
         32,
         "data should not be lost when returning an error"
     );
+}
+
+/// Returns a configuration with room to fragment a stream
+///
+/// The default stream window is smaller than the span needed to reach the slot limits, which
+/// bound a count of fragments rather than a byte total.
+fn fragmentation_test_env_config(stream_type: StreamType) -> TestEnvironmentConfig {
+    let mut config: TestEnvironmentConfig = Default::default();
+    config.stream_id = StreamId::initial(config.local_endpoint_type.peer_type(), stream_type);
+    config.initial_receive_window = 64 * 1024;
+    config.desired_flow_control_window = 64 * 1024;
+    config
+}
+
+/// Feeds one-byte frames at every other offset, each opening a gap that costs a slot
+///
+/// Returns how many were accepted and the error that stopped it, if one did.
+fn fragment(test_env: &mut TestEnvironment, frames: usize) -> (usize, Option<TransportError>) {
+    for idx in 0..frames {
+        let mut events = StreamEvents::new();
+        let result = test_env.stream.on_data(
+            &stream_data(
+                test_env.stream.stream_id,
+                VarInt::from_u32((idx * 2) as u32),
+                &[1],
+                false,
+            ),
+            &mut events,
+        );
+
+        if let Err(error) = result {
+            return (idx, Some(error));
+        }
+    }
+
+    (frames, None)
+}
+
+/// A stream fragmented past its buffer's cap closes the connection
+///
+/// `buffer::Error::TooManySlots` is a local resource limit rather than a violation of an
+/// advertised window, so it maps to `INTERNAL_ERROR`.
+#[test]
+fn exceed_stream_fragmentation_limit() {
+    let mut test_env = setup_stream_test_env_with_config(fragmentation_test_env_config(
+        StreamType::Unidirectional,
+    ));
+
+    let (accepted, error) = fragment(&mut test_env, 16 * 1024);
+    let error = error.expect("the slot limit was not reached");
+
+    assert_eq!(TransportError::INTERNAL_ERROR.code, error.code);
+    // the buffer's own cap is what rejected the write, not the connection limit
+    assert_eq!("data reception error", error.reason);
+    assert!(accepted > 1024, "only {accepted} frames were accepted");
+
+    // Reset the connection after the error
+    let mut events = StreamEvents::new();
+    test_env
+        .stream
+        .on_internal_reset(connection::Error::unspecified().into(), &mut events);
+
+    assert_eq!(
+        stream_interests(&[]),
+        test_env.stream.get_stream_interests()
+    );
+    test_env.assert_pop_error();
+}
+
+/// Fragmentation is bounded across a connection's streams, not only within each one
+///
+/// Each stream has its own receive buffer, so a per-stream allowance alone is multiplied by the
+/// number of streams the peer opens while it still pays from one window. None of these streams
+/// reaches its own cap; the third is stopped by what the connection already holds.
+#[test]
+fn exceed_connection_fragmentation_limit() {
+    // comfortably inside each buffer's own cap
+    const PER_STREAM: usize = 1800;
+
+    let config = fragmentation_test_env_config(StreamType::Unidirectional);
+    let connection = IncomingConnectionFlowController::new(
+        VarInt::new(config.initial_connection_receive_window_size).unwrap(),
+        config.desired_connection_flow_control_window,
+    );
+
+    let mut first = setup_stream_test_env_on_connection(config, connection.clone());
+    let mut second = setup_stream_test_env_on_connection(
+        fragmentation_test_env_config(StreamType::Bidirectional),
+        connection.clone(),
+    );
+    let mut third = setup_stream_test_env_on_connection(config, connection.clone());
+
+    for env in [&mut first, &mut second] {
+        let (accepted, error) = fragment(env, PER_STREAM);
+        assert_eq!(PER_STREAM, accepted);
+        assert!(error.is_none(), "{error:?}");
+    }
+
+    let (accepted, error) = fragment(&mut third, 16 * 1024);
+    let error = error.expect("the connection limit was not reached");
+
+    assert_eq!(TransportError::INTERNAL_ERROR.code, error.code);
+    assert_eq!(
+        "connection stream fragmentation limit exceeded",
+        error.reason
+    );
+
+    // the third stream got a fraction of what the first two did, which a per-stream allowance
+    // would not have done
+    assert!(
+        accepted < PER_STREAM / 2,
+        "the third stream was given {accepted} slots against {PER_STREAM} each for the first two"
+    );
+    assert!(
+        connection.held_slots() > PER_STREAM * 2,
+        "{}",
+        connection.held_slots()
+    );
+}
+
+/// Contiguous data cannot reach the connection limit, at any window size
+///
+/// Holding data costs a slot per allocation region whether or not anything is fragmented, so a
+/// flat connection allowance would close a connection carrying enough unread ordered data. The
+/// limit grows with the span instead. This holds more regions than the fixed allowance alone
+/// would permit, so it only passes if the span term is doing its job.
+#[test]
+fn contiguous_data_never_trips_connection_limit() {
+    // 64 KiB regions past the first MiB, so ~5000 regions needs about 320 MiB
+    const WINDOW: u64 = 320 << 20;
+
+    let mut config = fragmentation_test_env_config(StreamType::Unidirectional);
+    config.initial_receive_window = WINDOW;
+    config.desired_flow_control_window = WINDOW as u32;
+    config.initial_connection_receive_window_size = WINDOW;
+    config.desired_connection_flow_control_window = WINDOW as u32;
+    let mut test_env = setup_stream_test_env_with_config(config);
+
+    // the harness feeds 4 KiB frames, which is too slow at this size; write 1 MiB frames directly
+    let frame = vec![0u8; 1 << 20];
+    let mut offset = 0u64;
+    while offset < WINDOW {
+        let mut events = StreamEvents::new();
+        test_env
+            .stream
+            .on_data(
+                &stream_data(
+                    test_env.stream.stream_id,
+                    VarInt::new(offset).unwrap(),
+                    &frame[..],
+                    false,
+                ),
+                &mut events,
+            )
+            .unwrap();
+        offset += frame.len() as u64;
+    }
+
+    // held and never consumed, so every region is still charged, and there are more of them
+    // than a flat allowance of 4096 would permit
+    let held = test_env.rx_connection_flow_controller.held_slots();
+    assert!(held > 4096, "{held}");
+    assert!(!test_env.rx_connection_flow_controller.slots_exceeded());
+}
+
+/// Consuming data returns slots to the connection
+///
+/// Contiguous data is used so the slots are freed by being read rather than by gaps merging on
+/// the write path.
+#[test]
+fn consuming_data_releases_connection_slots() {
+    let mut test_env = setup_stream_test_env_with_config(fragmentation_test_env_config(
+        StreamType::Unidirectional,
+    ));
+
+    // enough contiguous data to span several allocation regions, which is a slot each
+    test_env.feed_data(VarInt::from_u32(0), 32 * 1024);
+
+    let held = test_env.rx_connection_flow_controller.held_slots();
+    assert!(held >= 4, "only {held} slots were charged");
+
+    assert_eq!(32 * 1024, test_env.consume_all_data());
+
+    // one slot may remain for the region the buffer still holds
+    assert!(
+        test_env.rx_connection_flow_controller.held_slots() <= 1,
+        "{} slots still charged after draining {held}",
+        test_env.rx_connection_flow_controller.held_slots()
+    );
+}
+
+/// A stream dropped before reaching a terminal state returns its slots
+#[test]
+fn dropping_a_stream_releases_connection_slots() {
+    let config = fragmentation_test_env_config(StreamType::Unidirectional);
+    let connection = IncomingConnectionFlowController::new(
+        VarInt::new(config.initial_connection_receive_window_size).unwrap(),
+        config.desired_connection_flow_control_window,
+    );
+
+    {
+        let mut test_env = setup_stream_test_env_on_connection(config, connection.clone());
+
+        let (accepted, error) = fragment(&mut test_env, 64);
+        assert_eq!(64, accepted);
+        assert!(error.is_none(), "{error:?}");
+        assert!(connection.held_slots() >= 64, "{}", connection.held_slots());
+    }
+
+    assert_eq!(0, connection.held_slots());
 }

@@ -1079,3 +1079,168 @@ fn allocation_size_test() {
         }
     }
 }
+
+/// The cap the buffer would apply if the peer had reached `span` bytes into the stream
+fn cap_for_span(span: u64) -> usize {
+    let mut buffer = Reassembler::new();
+    buffer.cursors.max_recv_offset = span;
+    buffer.max_slots()
+}
+
+/// The number of allocation regions a contiguous span covers, which is the slots it costs
+fn regions_for_span(span: u64) -> usize {
+    let mut offset = 0u64;
+    let mut count = 0;
+    while offset < span {
+        let size = Reassembler::allocation_size(offset) as u64;
+        offset = offset / size * size + size;
+        count += 1;
+    }
+    count
+}
+
+/// Contiguous data cannot reach the cap, at any size
+///
+/// Holding data costs a slot per allocation region, so the protections against fragmentation
+/// attacks need to avoid limiting valid contiguous data.
+#[test]
+fn contiguous_data_never_trips_cap_test() {
+    for span in [
+        0,
+        MIN_BUFFER_ALLOCATION_SIZE as u64,
+        64 * 1024,
+        1 << 20,
+        266_076_160,
+        1 << 30,
+        1 << 32,
+        1 << 34,
+    ] {
+        let (regions, cap) = (regions_for_span(span), cap_for_span(span));
+        assert!(
+            regions < cap,
+            "span = {span}, regions = {regions}, cap = {cap}"
+        );
+    }
+
+    // the walk above matches what the buffer actually allocates
+    let mut buffer = Reassembler::new();
+    let chunk = [0u8; 16 * 1024];
+    let mut offset = 0u32;
+    while (offset as usize) < 1 << 20 {
+        buffer.write_at(offset.into(), &chunk).unwrap();
+        offset += chunk.len() as u32;
+    }
+    assert_eq!(buffer.slots.len(), regions_for_span(offset as u64));
+    assert!(buffer.slots.len() < buffer.max_slots());
+}
+
+/// A write that allocates no slot is not rejected, even while the list is over the cap
+///
+/// The cap falls as the application consumes data, so it can drop below the slots already held.
+/// Rejecting on the count alone would then close the connection on a write that cost nothing.
+#[test]
+#[cfg_attr(miri, ignore)] // This test is too expensive for miri to complete in a reasonable amount of time
+fn over_cap_write_without_allocation_test() {
+    let mut buffer = Reassembler::new();
+
+    // fragment until a write is rejected, which leaves the list one slot over the cap
+    let mut offset = 0u32;
+    loop {
+        if buffer.write_at(offset.into(), &[0xff]).is_err() {
+            break;
+        }
+        offset += 2;
+    }
+    assert!(buffer.slots.len() > buffer.max_slots());
+
+    // rewriting data already held allocates nothing, so it is still accepted
+    let slots = buffer.slots.len();
+    buffer.write_at(4u32.into(), &[0xff]).unwrap();
+    assert_eq!(buffer.slots.len(), slots);
+}
+
+/// A write landing deeper than the linear scan reaches is still placed in the right slot
+///
+/// This is the only path that reaches the binary search, so it is driven directly rather than
+/// left to the model test to hit by chance.
+#[test]
+fn deep_write_lookup_test() {
+    let stride = 64 * 1024u32;
+    let depth = MAX_LINEAR_SCAN as u32 + 8;
+
+    let mut buffer = new_receive_buffer();
+
+    // build more slots than the linear scan covers, leaving a hole at the front of each
+    for i in 1..=depth {
+        buffer.write_at((i * stride).into(), &[0]).unwrap();
+    }
+    assert_eq!(buffer.slots.len(), depth as usize);
+
+    // Write into the tail of the very first slot, which is `depth` slots back from the end. The
+    // linear scan cannot reach it, so the binary search picks the slot.
+    let target = stride + 1;
+    buffer.write_at(target.into(), &[7, 8, 9]).unwrap();
+
+    // the data landed at the offset asked for, and not in some other slot
+    buffer.write_at(0u32.into(), &[0; 1]).unwrap();
+    let mut out: Vec<u8> = vec![];
+    buffer.copy_into(&mut out).unwrap();
+    assert_eq!(out.len(), 1, "only offset 0 is contiguous yet");
+
+    // fill the gap between offset 1 and the first slot's data so the range becomes readable
+    let fill = vec![0u8; (stride - 1) as usize];
+    buffer.write_at(1u32.into(), &fill).unwrap();
+    out.clear();
+    buffer.copy_into(&mut out).unwrap();
+    assert_eq!(
+        &out[(stride - 1) as usize..],
+        &[0, 7, 8, 9],
+        "the deep write should be at offset {target}"
+    );
+}
+
+/// The reported fragmentation pattern is bounded
+///
+/// One-byte writes at alternating offsets leave a one-byte hole between each pair, so they
+/// never coalesce and each one costs a slot. The peer pays two bytes of the window per slot,
+/// which is what lets the slot count outrun the window until the cap stops it.
+#[test]
+#[cfg_attr(miri, ignore)] // This test is too expensive for miri to complete in a reasonable amount of time
+fn fragmented_pattern_is_bounded_test() {
+    let mut buffer = Reassembler::new();
+
+    // Write at 0, 2, 4, ... until the cap rejects a write. Offset 0 is written but the hole at
+    // offset 1 keeps anything from being consumed.
+    let mut offset = 0u32;
+    let mut result = Ok(());
+    while offset < (MAX_SLOTS as u32 + 256) * 2 {
+        result = buffer.write_at(offset.into(), &[0xff]);
+        if result.is_err() {
+            break;
+        }
+        offset += 2;
+    }
+
+    // The cap is checked after the write, so the slot that write allocated is still present.
+    // Two bytes of span buys the peer a slot but only 1/2048th of a slot of headroom, so the
+    // pattern runs out of headroom just past the fragmentation allowance.
+    assert_eq!(result, Err(Error::TooManySlots));
+    assert_eq!(buffer.slots.len(), buffer.max_slots() + 1);
+    assert!(
+        buffer.slots.len() < MAX_SLOTS + 64,
+        "{}",
+        buffer.slots.len()
+    );
+
+    // The same byte count written contiguously costs the peer the same window and fits in a
+    // handful of slots, one per allocation region.
+    let mut buffer = Reassembler::new();
+    for offset in 0..offset {
+        buffer.write_at(offset.into(), &[0xff]).unwrap();
+    }
+    assert!(
+        buffer.slots.len() < MAX_SLOTS / 64,
+        "{}",
+        buffer.slots.len()
+    );
+}

@@ -97,6 +97,8 @@ enum EvictionReason {
     UnknownPathSecret,
     /// A newer entry is replacing this one, so we're retiring these.
     Retiring,
+    /// The local endpoint that created this entry was dropped.
+    LocalEndpointDropped,
 }
 
 #[event("path_secret_map:id_entry_evicted")]
@@ -142,6 +144,15 @@ struct PathSecretMapAddressEntryEvicted<'a> {
     reason: EvictionReason,
 }
 
+/// Why an UnknownPathSecret packet was sent.
+#[derive(Debug, Copy, Clone)]
+enum UnknownPathSecretPacketSentReason {
+    /// A proactive notification to a peer recovered from disk.
+    Proactive,
+    /// A reply to a packet whose credential was absent from the path secret map.
+    FailedLookup,
+}
+
 #[event("path_secret_map:unknown_path_secret_packet_sent")]
 #[subject(endpoint)]
 /// Emitted when an UnknownPathSecret packet was sent
@@ -151,6 +162,9 @@ struct UnknownPathSecretPacketSent<'a> {
 
     #[snapshot("[HIDDEN]")]
     credential_id: &'a [u8],
+
+    #[nominal_counter("reason")]
+    reason: UnknownPathSecretPacketSentReason,
 }
 
 #[event("path_secret_map:unknown_path_secret_packet_received")]
@@ -478,6 +492,22 @@ struct PathSecretMapCleanerCycled {
     #[measure("entries.id.in_last_hs_period")]
     id_entries_in_last_hs_period: usize,
 
+    /// The number of Path Secret ID entries created as a client within the last rehandshake period
+    #[measure("entries.id.in_last_hs_period.client")]
+    id_entries_in_last_hs_period_client: usize,
+
+    /// The percentage of cache capacity occupied by recent client Path Secret ID entries
+    #[measure("entries.id.in_last_hs_period.client.utilization", Percent)]
+    id_entries_in_last_hs_period_client_utilization: f32,
+
+    /// The number of Path Secret ID entries created as a server within the last rehandshake period
+    #[measure("entries.id.in_last_hs_period.server")]
+    id_entries_in_last_hs_period_server: usize,
+
+    /// The percentage of cache capacity occupied by recent server Path Secret ID entries
+    #[measure("entries.id.in_last_hs_period.server.utilization", Percent)]
+    id_entries_in_last_hs_period_server_utilization: f32,
+
     /// The utilization percentage of Path Secret ID entries created within the last rehandshake
     /// period (usually 24 hours)
     #[measure("entries.id.in_last_hs_period.utilization", Percent)]
@@ -496,6 +526,14 @@ struct PathSecretMapCleanerCycled {
     /// How long we kept the handshake lock held (this blocks completing handshakes).
     #[measure("handshake_lock_duration", Duration)]
     handshake_lock_duration: core::time::Duration,
+
+    /// Entries inserted since the previous cycle, or zero unless this cycle journaled
+    #[counter("entries.inserted")]
+    entries_inserted: u64,
+
+    /// Entries handed to the entry consumer, or zero unless this cycle journaled
+    #[counter("entries.journaled")]
+    entries_journaled: u64,
 
     /// Total duration of a cycle.
     #[measure("total_duration", Duration)]

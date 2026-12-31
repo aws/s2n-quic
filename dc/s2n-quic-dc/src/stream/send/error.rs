@@ -85,6 +85,8 @@ impl From<Kind> for Error {
 pub enum Kind {
     #[error("payload provided is too large and exceeded the maximum offset")]
     PayloadTooLarge,
+    #[error("the peer fragmented the stream beyond what the receive buffer tracks")]
+    TooFragmented,
     #[error("the provided packet buffer is too small for the minimum packet size")]
     PacketBufferTooSmall,
     #[error("the number of packets able to be sent on the sender has been exceeded")]
@@ -127,6 +129,7 @@ impl Kind {
 
         match self {
             Kind::PayloadTooLarge => None,
+            Kind::TooFragmented => Some(RecvKind::TooFragmented),
             Kind::PacketBufferTooSmall => None,
             Kind::PacketNumberExhaustion => None,
             Kind::RetransmissionFailure => None,
@@ -162,6 +165,7 @@ impl From<Kind> for std::io::ErrorKind {
         use std::io::ErrorKind;
         match kind {
             Kind::PayloadTooLarge => ErrorKind::BrokenPipe,
+            Kind::TooFragmented => ErrorKind::ConnectionAborted,
             Kind::PacketBufferTooSmall => ErrorKind::InvalidInput,
             Kind::PacketNumberExhaustion => ErrorKind::BrokenPipe,
             Kind::RetransmissionFailure => ErrorKind::BrokenPipe,
@@ -197,6 +201,7 @@ impl From<buffer::Error<core::convert::Infallible>> for Error {
         match error {
             buffer::Error::OutOfRange => Kind::PayloadTooLarge.err(),
             buffer::Error::InvalidFin => Kind::FinalSizeChanged.err(),
+            buffer::Error::TooManySlots => Kind::TooFragmented.err(),
             buffer::Error::ReaderError(_) => unreachable!(),
         }
     }

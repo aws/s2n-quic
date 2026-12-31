@@ -108,7 +108,10 @@ impl<N: Network> Executor<N> {
 
 impl<N: Network> Drop for Executor<N> {
     fn drop(&mut self) {
-        self.close();
+        // Closing polls pending tasks, which can panic during unwinding and abort the test binary.
+        if !std::thread::panicking() {
+            self.close();
+        }
     }
 }
 

@@ -259,6 +259,20 @@ pub struct StreamReadSocketErrored {
     errno: Option<i32>,
 }
 
+/// Emitted when a TLS stream reads from s2n-tls without new socket data because s2n-tls
+/// still holds data from an earlier read.
+#[event("stream:read_tls_buffered")]
+pub struct StreamReadTlsBuffered {
+    /// The number of decrypted bytes s2n-tls held
+    #[measure("plaintext", Bytes)]
+    plaintext_len: usize,
+
+    /// The number of bytes s2n-tls had taken from the socket but not decrypted, which can include
+    /// an incomplete record
+    #[measure("ciphertext", Bytes)]
+    ciphertext_len: usize,
+}
+
 #[event("stream:decrypt_packet")]
 pub struct StreamDecryptPacket {
     /// Did we decrypt the packet in place, or were we able to merge the copy and decrypt?
@@ -312,6 +326,10 @@ pub struct StreamTlsConnect<'a> {
     // This includes the error latencies.
     #[timer("tls_latency")]
     tls_latency: core::time::Duration,
+
+    /// The maximum payload s2n-tls writes in one TLS record on the connection
+    #[measure("max_fragment_length", Bytes)]
+    max_fragment_length: usize,
 }
 
 /// Emitted when a TLS stream connect fails.

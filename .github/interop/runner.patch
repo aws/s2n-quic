@@ -23,7 +23,21 @@ index 93664f0..f0fa93e 100644
      container_name: sim
      hostname: sim
      stdin_open: true
-@@ -41,6 +41,7 @@ services:
+@@ -17,9 +17,13 @@ services:
+       - "57832"
+     networks:
+       leftnet:
++        # The simulator expects leftnet on eth0 and rightnet on eth1. Docker 28+
++        # no longer guarantees interface ordering across networks, so pin the names.
++        interface_name: eth0
+         ipv4_address: 193.167.0.2
+         ipv6_address: fd00:cafe:cafe:0::2
+       rightnet:
++        interface_name: eth1
+         ipv4_address: 193.167.100.2
+         ipv6_address: fd00:cafe:cafe:100::2
+     extra_hosts:
+@@ -41,6 +45,7 @@ services:
        - SSLKEYLOGFILE=/logs/keys.log
        - QLOGDIR=/logs/qlog/
        - TESTCASE=$TESTCASE_SERVER
@@ -31,7 +45,7 @@ index 93664f0..f0fa93e 100644
      depends_on:
        - sim
      cap_add: 
-@@ -68,6 +69,7 @@ services:
+@@ -68,6 +73,7 @@ services:
        - SSLKEYLOGFILE=/logs/keys.log
        - QLOGDIR=/logs/qlog/
        - TESTCASE=$TESTCASE_CLIENT

@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{client, probe, server};
-use crate::path::secret::{self, map::HandshakeProbeOutcome};
+use crate::path::secret::{
+    self,
+    map::{ClientEndpoint, HandshakeProbeOutcome},
+    HandshakeKind,
+};
 use rand::RngExt;
 use s2n_quic::{
     provider::{
@@ -57,8 +61,9 @@ const DC_HANDSHAKE_INCOMPLETE_ERROR: u32 = 1;
 const DC_HANDSHAKE_TIMEOUT_ERROR: u32 = 2;
 
 /// Number of threads used to make progress on the TLS handshake
-pub const DEFAULT_THREAD_COUNT: usize = 0;
+pub const DEFAULT_THREAD_COUNT: usize = 3;
 
+const OFFLOAD_RUNTIME_METRICS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 const BUFFER_SIZE: usize = 16 * 1024;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync + 'static>;
@@ -195,9 +200,16 @@ impl Server {
                 .enable_all()
                 .build()?;
 
-            let monitor = builder
-                .registry
-                .map(|registry| registry.register_task_monitor("HsOffload"));
+            let monitor = builder.registry.as_ref().map(|registry| {
+                // Runtime-level metrics (queue depth, worker busy %) show whether the offload
+                // threadpool is saturated. These are a no-op unless built with `tokio_unstable`.
+                registry.instrument_runtime(
+                    "HsOffload",
+                    runtime.handle(),
+                    OFFLOAD_RUNTIME_METRICS_INTERVAL,
+                );
+                registry.register_task_monitor("HsOffload")
+            });
 
             let tls = s2n_quic::provider::tls::offload::OffloadBuilder::new()
                 .with_endpoint(tls_materials_provider)
@@ -397,7 +409,7 @@ impl Client {
         let client = client
             .with_connection_close_formatter(crate::connection_close::TransparentTransport)?
             .with_limits(connection_limits)?
-            .with_dc(map.clone())?
+            .with_dc(ClientEndpoint::new(map.clone(), builder.local_endpoint))?
             .with_event((event, builder.event_subscriber))?
             .with_tls(tls_materials_provider)?
             .start()?;
@@ -414,11 +426,38 @@ impl Client {
         peer: SocketAddr,
         reason: HandshakeReason,
         server_name: Name,
+    ) -> Result<HandshakeKind, HandshakeFailed> {
+        let check_cache = matches!(reason, HandshakeReason::User);
+        self.queue
+            .clone()
+            .handshake(
+                &self.client,
+                &self.map,
+                peer,
+                reason,
+                server_name,
+                check_cache,
+            )
+            .await
+    }
+
+    pub(super) async fn connect_unconditionally(
+        &self,
+        peer: SocketAddr,
+        server_name: Name,
     ) -> Result<(), HandshakeFailed> {
         self.queue
             .clone()
-            .handshake(&self.client, &self.map, peer, reason, server_name)
+            .handshake(
+                &self.client,
+                &self.map,
+                peer,
+                HandshakeReason::User,
+                server_name,
+                false,
+            )
             .await
+            .map(|_| ())
     }
 }
 
@@ -754,39 +793,51 @@ impl HandshakeQueue {
         }
     }
 
-    /// Allocate an entry that will let us wait for the handshake to complete.
-    /// This entry also stores the result of the handshake (success or failure).
-    fn allocate_entry(&self, peer: SocketAddr, reason: HandshakeReason) -> Arc<Entry> {
-        let peer: SocketAddress = peer.into();
+    /// Register for deduplication unless a new attempt would reuse a cached secret.
+    /// The entry stores the result of the handshake (success or failure).
+    fn allocate_entry(
+        &self,
+        peer: SocketAddr,
+        reason: HandshakeReason,
+        cache: Option<&secret::Map>,
+    ) -> Option<Arc<Entry>> {
+        let peer_addr: SocketAddress = peer.into();
         // FIXME: Maybe limit the size of the map?
         // It's not clear what we'd do if we exceeded the limit -- at least today, we only track
         // actively pending handshakes, so that implies dropping handshake requests entirely. But
         // it's not clear that has any real value, we're near guaranteed to want to handshake with
         // them eventually.
-        let peer_hash = self.hasher.hash_one(peer);
+        let peer_hash = self.hasher.hash_one(peer_addr);
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let inner = &mut *guard;
         let entry = match inner.table.entry(
             peer_hash,
-            |e| e.peer == peer,
+            |e| e.peer == peer_addr,
             |e| self.hasher.hash_one(e.peer),
         ) {
             hashbrown::hash_table::Entry::Occupied(o) => o.get().clone(),
-            hashbrown::hash_table::Entry::Vacant(v) => v
-                .insert(Arc::new(Entry {
-                    peer,
+            hashbrown::hash_table::Entry::Vacant(v) => {
+                // A prior handshake may have filled the cache and removed its queue entry
+                // after the caller's initial lookup. Check while holding the vacant slot so
+                // no other caller can register a new attempt before we decide to insert.
+                if cache.is_some_and(|map| map.contains(&peer)) {
+                    return None;
+                }
+                let entry = Arc::new(Entry {
+                    peer: peer_addr,
                     handshaker: tokio::sync::OnceCell::new(),
                     by_reason: [const { AtomicU16::new(0) }; REASON_COUNT],
-                }))
-                .get()
-                .clone(),
+                });
+                v.insert(entry.clone());
+                entry
+            }
         };
         entry.by_reason[reason as usize]
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
                 Some(v.saturating_add(1))
             })
             .expect("Some means always OK");
-        entry
+        Some(entry)
     }
 
     /// Remove a specific entry from the map. This will *not* remove any newly inserted entry (even
@@ -819,8 +870,11 @@ impl HandshakeQueue {
         peer: SocketAddr,
         reason: HandshakeReason,
         server_name: Name,
-    ) -> Result<(), HandshakeFailed> {
-        let entry = self.allocate_entry(peer, reason);
+        check_cache: bool,
+    ) -> Result<HandshakeKind, HandshakeFailed> {
+        let Some(entry) = self.allocate_entry(peer, reason, check_cache.then_some(map)) else {
+            return Ok(HandshakeKind::Cached);
+        };
         let entry2 = entry.clone();
         let entry3 = entry.clone();
 
@@ -1006,7 +1060,7 @@ impl HandshakeQueue {
             })
             .await
             .as_ref()
-            .map(|v| *v)
+            .map(|()| HandshakeKind::Fresh)
             .map_err(|e| e.duplicate())
     }
 }
@@ -1800,6 +1854,40 @@ mod tests {
         assert_eq!(queue.probe_timeout, None);
     }
 
+    #[tokio::test]
+    async fn rechecks_cache_after_dedup_entry_is_removed() {
+        let client_builder = client::Builder::default()
+            .with_success_jitter(Duration::ZERO)
+            .with_await_dedup_removal(true);
+        let setup = TestSetup::new_with_client_builder::<CloseAllConnectionsLimiter, _>(
+            None,
+            server::Builder::default(),
+            client_builder,
+        )
+        .await;
+        let peer = setup.server_addr;
+        let server_name: Name = "localhost".into();
+        assert!(!setup.client.map.contains(&peer));
+
+        let first = setup
+            .client
+            .connect(peer, HandshakeReason::User, server_name.clone())
+            .await
+            .unwrap();
+        assert_eq!(first, HandshakeKind::Fresh);
+        assert!(!setup.client.has_pending_entry(peer));
+
+        // Model a caller that missed the initial cache lookup but only reaches the queue
+        // after the first handshake has completed and its deduplication entry is gone.
+        let second = setup
+            .client
+            .connect(peer, HandshakeReason::User, server_name)
+            .await
+            .unwrap();
+        assert_eq!(second, HandshakeKind::Cached);
+        assert!(!setup.client.has_pending_entry(peer));
+    }
+
     /// Verifies MtuProbingComplete works correctly (no 1-second fallback delay).
     ///
     /// After a handshake, a cleanup task runs in the background. If MtuProbingComplete
@@ -1836,11 +1924,7 @@ mod tests {
         let second_handshake_start = Instant::now();
         let second_handshake_result = setup
             .client
-            .connect(
-                setup.server_addr,
-                HandshakeReason::User,
-                server_name.clone(),
-            )
+            .connect_unconditionally(setup.server_addr, server_name)
             .await;
         let second_handshake_duration = second_handshake_start.elapsed();
         assert!(second_handshake_result.is_ok());
@@ -1890,21 +1974,24 @@ mod tests {
         let peer_a = "127.0.0.1:3333".parse().unwrap();
         assert_eq!(
             queue
-                .allocate_entry(peer_a, HandshakeReason::User)
+                .allocate_entry(peer_a, HandshakeReason::User, None)
+                .unwrap()
                 .by_reason[HandshakeReason::User as usize]
                 .load(Ordering::Relaxed),
             1
         );
         assert_eq!(
             queue
-                .allocate_entry(peer_a, HandshakeReason::User)
+                .allocate_entry(peer_a, HandshakeReason::User, None)
+                .unwrap()
                 .by_reason[HandshakeReason::User as usize]
                 .load(Ordering::Relaxed),
             2
         );
         assert_eq!(
             queue
-                .allocate_entry(peer_a, HandshakeReason::Periodic)
+                .allocate_entry(peer_a, HandshakeReason::Periodic, None)
+                .unwrap()
                 .by_reason[HandshakeReason::Periodic as usize]
                 .load(Ordering::Relaxed),
             1

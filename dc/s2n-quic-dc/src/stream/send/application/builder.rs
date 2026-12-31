@@ -5,9 +5,10 @@ use crate::{
     event,
     stream::{
         runtime,
-        send::application::{Inner, Writer},
-        shared::ArcShared,
+        send::application::{Inner, TlsInner, Writer},
+        shared::{ArcShared, ArcTlsShared},
         socket,
+        transport::Transport,
     },
 };
 
@@ -30,13 +31,32 @@ where
     #[inline]
     pub fn build(self, shared: ArcShared<Sub>, sockets: socket::ArcApplication) -> Writer<Sub> {
         let Self { runtime } = self;
-        Writer(Box::new(Inner {
+        let transport = Transport::variant(&*sockets);
+
+        Writer(Box::new(transport(Inner {
             shared,
             sockets,
             queue: Default::default(),
             pacer: Default::default(),
             status: Default::default(),
             runtime,
-        }))
+        })))
+    }
+
+    #[inline]
+    pub(crate) fn build_tls(
+        self,
+        shared: ArcTlsShared<Sub>,
+        sockets: socket::ArcApplication,
+    ) -> Writer<Sub> {
+        let Self { runtime } = self;
+        Writer(Box::new(Transport::Tls(TlsInner {
+            shared,
+            sockets,
+            queue: Default::default(),
+            pacer: Default::default(),
+            status: Default::default(),
+            runtime,
+        })))
     }
 }

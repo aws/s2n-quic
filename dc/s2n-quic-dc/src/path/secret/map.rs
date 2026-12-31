@@ -10,20 +10,21 @@ use crate::{
         schedule::{Ciphersuite, ExportSecret},
         seal, stateless_reset,
     },
-    psk::io::HandshakeReason,
     stream::TransportFeatures,
 };
 use core::fmt;
 use s2n_codec::EncoderBuffer;
 use s2n_quic_core::{dc, time, varint::VarInt};
 use std::{net::SocketAddr, sync::Arc};
-use tokio::task::JoinHandle;
 
 mod cleaner;
+mod collector;
 mod disk;
 mod entry;
 pub mod handshake;
+mod local_endpoint;
 mod peer;
+mod persist;
 mod proactive_unknown_path_secret;
 mod rehandshake;
 mod size_of;
@@ -40,8 +41,12 @@ mod event_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(test, feature = "testing"))]
+pub use collector::CollectedBuilder;
+pub use collector::{CollectRequest, Collected, EntryConsumer};
 pub use disk::{deserialize, DiskEntry, Entries, Serializer, SerializerBuilder};
 pub use entry::Entry;
+pub use persist::{InsertPersistedError, PersistedReport, RestoreDisposition, RestoreParams};
 pub use proactive_unknown_path_secret::SendStats;
 use state::StateBuilderError;
 use store::Store;
@@ -50,7 +55,9 @@ pub(crate) use cleaner::Epoch;
 pub use entry::{
     ApplicationData, ApplicationDataError, ApplicationPair, Bidirectional, ControlPair,
 };
+pub(crate) use handshake::ClientEndpoint;
 pub use handshake::HandshakingPath;
+pub(crate) use local_endpoint::{LocalEndpoint, LocalEndpointId, RequestHandshake};
 pub use peer::Peer;
 
 pub(crate) use size_of::SizeOf;
@@ -158,6 +165,26 @@ where
         self
     }
 
+    /// At most one per map; a second call replaces the first.
+    pub fn with_entry_consumer(mut self, consumer: Arc<dyn EntryConsumer>) -> Self {
+        self.inner = self.inner.with_entry_consumer(consumer);
+        self
+    }
+
+    /// Pre-populates the map with entries restored from persistence, oldest first. See
+    /// `StateBuilder::with_entries` for the invariants the caller owns, and [`Entry::restore`] for
+    /// producing them. A second call replaces the first.
+    pub fn with_entries(mut self, entries: Vec<Arc<Entry>>) -> Self {
+        self.inner = self.inner.with_entries(entries);
+        self
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub fn without_cleaner_thread(mut self) -> Self {
+        self.inner = self.inner.without_cleaner_thread();
+        self
+    }
+
     /// Builds the [`Map`].
     pub fn build(self) -> Result<Map, MapBuilderError> {
         Ok(Map {
@@ -226,6 +253,15 @@ impl Map {
         self.store.drop_state();
     }
 
+    pub fn insert_persisted(
+        &self,
+        bytes: &[u8],
+        application_data: Option<ApplicationData>,
+        params: &RestoreParams,
+    ) -> Result<Arc<entry::Entry>, InsertPersistedError> {
+        self.store.insert_persisted(bytes, application_data, params)
+    }
+
     /// Serializes the current map to disk using the serializer configured at construction.
     ///
     /// This is a no-op (returning `Ok(())`) if no serializer was configured. It can be called
@@ -274,11 +310,16 @@ impl Map {
         self.store.contains(peer)
     }
 
-    pub fn register_request_handshake(
+    /// Registers a local endpoint with this map. Dropping the returned registration unregisters
+    /// it.
+    pub(crate) fn register_local_endpoint(
         &self,
-        cb: Box<dyn Fn(SocketAddr, HandshakeReason) -> Option<JoinHandle<()>> + Send + Sync>,
-    ) {
-        self.store.register_request_handshake(cb);
+        rehandshake_callback: Arc<RequestHandshake>,
+    ) -> LocalEndpoint {
+        LocalEndpoint::new(
+            self.store.register_local_endpoint(rehandshake_callback),
+            self.store.clone(),
+        )
     }
 
     /// Gets the [`Peer`] entry for the given address
@@ -312,10 +353,8 @@ impl Map {
     pub fn seal_once_id(&self, id: Id) -> Option<(seal::Once, Credentials, dc::ApplicationParams)> {
         let entry = self.store.get_by_id_tracked(&id)?;
         let Some((sealer, credentials)) = entry.uni_sealer() else {
-            self.store.request_handshake(
-                *entry.peer(),
-                event::builder::HandshakeReason::KeyIdExhaustion,
-            );
+            self.store
+                .request_handshake(&entry, event::builder::HandshakeReason::KeyIdExhaustion);
             return None;
         };
         Some((sealer, credentials, entry.parameters()))
@@ -545,6 +584,16 @@ impl Map {
         self.store.test_stop_cleaner();
     }
 
+    #[cfg(any(test, feature = "testing"))]
+    pub fn stop_cleaner(&self) {
+        self.store.test_stop_cleaner();
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub fn run_cleaner_once(&self) {
+        self.store.run_cleaner_once();
+    }
+
     #[doc(hidden)]
     #[cfg(test)]
     pub fn reset_all_senders(&self) {
@@ -553,10 +602,11 @@ impl Map {
 
     #[doc(hidden)]
     #[cfg(any(test, feature = "testing"))]
-    pub fn test_insert(&self, peer: SocketAddr) {
+    pub fn test_insert(&self, peer: SocketAddr) -> Arc<entry::Entry> {
         let receiver = super::receiver::State::new();
         let entry = Entry::fake(peer, Some(receiver));
-        self.store.test_insert(entry);
+        self.store.test_insert(entry.clone());
+        entry
     }
 
     #[cfg(any(test, feature = "testing"))]
