@@ -1138,6 +1138,9 @@ fn dc_complete_mtu_configuration_matrix_with_receive_batching() -> Result<()> {
         };
     }
 
+    // Cases that complete via jittered PTOs are sensitive to the RTT estimate: the jitter is drawn
+    // modulo a range derived from it, so a 1µs change in an RTT sample can move completion by
+    // several RTTs in either direction.
     let mut configurations = vec![
         Configuration {
             name: "current_client_current_server",
@@ -1157,12 +1160,12 @@ fn dc_complete_mtu_configuration_matrix_with_receive_batching() -> Result<()> {
             client_mtu: CURRENT,
             server_mtu: LEGACY,
             spaced: PathExpectations {
-                constrained: [expected!(6 / 7, 28 / 28), expected!(45 / 45, 36 / 36)],
-                jumbo: [expected!(5 / 6, 5 / 6), expected!(31 / 31, 8 / 8)],
+                constrained: [expected!(6 / 7, 28 / 28), expected!(38 / 39, 36 / 36)],
+                jumbo: [expected!(5 / 6, 5 / 6), expected!(28 / 29, 8 / 8)],
             },
             unspaced: PathExpectations {
-                constrained: [expected!(6 / 7, 6 / 7), expected!(44 / 44, 38 / 38)],
-                jumbo: [expected!(5 / 6, 5 / 6), expected!(45 / 45, 8 / 9)],
+                constrained: [expected!(6 / 7, 6 / 7), expected!(41 / 42, 45 / 45)],
+                jumbo: [expected!(5 / 6, 5 / 6), expected!(41 / 41, 8 / 9)],
             },
         },
         Configuration {
@@ -1183,11 +1186,11 @@ fn dc_complete_mtu_configuration_matrix_with_receive_batching() -> Result<()> {
             client_mtu: LEGACY,
             server_mtu: LEGACY,
             spaced: PathExpectations {
-                constrained: [expected!(13 / 14, 71 / 71), expected!(46 / 46, 68 / 69)],
+                constrained: [expected!(13 / 14, 72 / 73), expected!(46 / 46, 73 / 74)],
                 jumbo: [expected!(2 / 3, 2 / 3), expected!(2 / 3, 2 / 3)],
             },
             unspaced: PathExpectations {
-                constrained: [expected!(13 / 14, 197 / 197), expected!(53 / 54, 197 / 197)],
+                constrained: [expected!(13 / 14, 205 / 206), expected!(51 / 51, 205 / 206)],
                 jumbo: [expected!(2 / 3, 2 / 3), expected!(2 / 3, 2 / 3)],
             },
         },

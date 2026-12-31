@@ -74,8 +74,8 @@ input_file: quic/s2n-quic-tests/src/tests/dc.rs
  325.       >     F OneRtt(4) CONNECTION_CLOSE
  325.       >     F OneRtt(4) PADDING(len=20)
 
+ 562.500    < D len=70
+ 562.500    < D len=70
 
- 600.       < D len=70
- 600.       < D len=70
 
- 725.       > D len=50
+ 687.500    > D len=50
