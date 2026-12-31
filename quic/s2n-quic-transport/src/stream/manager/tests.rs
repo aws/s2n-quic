@@ -18,7 +18,7 @@ use crate::{
         stream_impl::StreamConfig,
         stream_interests::{StreamInterestProvider, StreamInterests},
         testing::*,
-        AbstractStreamManager, StreamError, StreamEvents, StreamTrait,
+        AbstractStreamManager, StreamError, StreamEvents, StreamImpl, StreamTrait,
     },
     sync::DEFAULT_SYNC_PERIOD,
     transmission,
@@ -421,6 +421,12 @@ fn assert_wakeups(wakeup_queue: &mut WakeupQueue<InternalConnectionId>, expected
 }
 
 fn create_stream_manager(local_ep_type: endpoint::Type) -> AbstractStreamManager<MockStream> {
+    create_stream_manager_of(local_ep_type)
+}
+
+fn create_stream_manager_of<S: 'static + StreamTrait>(
+    local_ep_type: endpoint::Type,
+) -> AbstractStreamManager<S> {
     let initial_local_limits = create_default_initial_flow_control_limits();
     let initial_peer_limits = create_default_initial_flow_control_limits();
 
@@ -443,7 +449,7 @@ fn create_stream_manager(local_ep_type: endpoint::Type) -> AbstractStreamManager
         )
         .unwrap();
 
-    AbstractStreamManager::<MockStream>::new(
+    AbstractStreamManager::new(
         &limits,
         local_ep_type,
         initial_local_limits,
@@ -453,8 +459,8 @@ fn create_stream_manager(local_ep_type: endpoint::Type) -> AbstractStreamManager
 }
 
 /// Tries to open a new stream and returns an error if we're at the limit
-fn try_open(
-    manager: &mut AbstractStreamManager<MockStream>,
+fn try_open<S: 'static + StreamTrait>(
+    manager: &mut AbstractStreamManager<S>,
     stream_type: StreamType,
 ) -> Result<StreamId, connection::Error> {
     let (accept_waker, _accept_wake_counter) = new_count_waker();
@@ -3059,6 +3065,152 @@ fn forwards_on_reset() {
     );
     assert_eq!(read_wake_counter, 1);
     assert_eq!(write_wake_counter, 2);
+}
+
+/// Finishes both sides of an open stream, so that the manager removes it
+fn finish_stream(
+    manager: &mut AbstractStreamManager<StreamImpl>,
+    local_ep_type: endpoint::Type,
+    stream_id: StreamId,
+) {
+    let (_wakeup_queue, wakeup_handle) = create_wakeup_queue_and_handle();
+    let mut api_call_context = ConnectionApiCallContext::from_wakeup_handle(&wakeup_handle);
+    let is_bidirectional = stream_id.stream_type().is_bidirectional();
+    let is_local = stream_id.initiator() == local_ep_type;
+
+    if is_bidirectional || !is_local {
+        let fin = stream_data(stream_id, VarInt::from_u8(0), &[][..], true);
+        assert_eq!(Ok(()), manager.on_data(&fin));
+
+        // Let the application observe the end of the stream
+        manager
+            .poll_request(
+                stream_id,
+                &mut api_call_context,
+                ops::Request::default().receive(&mut [Bytes::new()]),
+                None,
+            )
+            .unwrap();
+    }
+
+    if is_bidirectional || is_local {
+        manager
+            .poll_request(
+                stream_id,
+                &mut api_call_context,
+                ops::Request::default().finish().detach_tx(),
+                None,
+            )
+            .unwrap();
+
+        let mut frame_buffer = OutgoingFrameBuffer::new();
+        let mut write_context = MockWriteContext::new(
+            time::now(),
+            &mut frame_buffer,
+            transmission::Constraint::None,
+            transmission::Mode::Normal,
+            local_ep_type,
+        );
+        let first_packet = write_context.packet_number();
+        assert!(manager.on_transmit(&mut write_context).is_ok());
+        let last_packet = write_context.packet_number();
+        manager.on_packet_ack(&PacketNumberRange::new(first_packet, last_packet));
+    }
+
+    assert!(!manager.active_streams().contains(&stream_id));
+}
+
+/// Asserts that a frame which targets the given side of a stream is rejected if
+/// the stream does not have that side, no matter if the stream is still active
+fn assert_rejected_in_wrong_direction<F>(targets_receive_side: bool, on_frame: F)
+where
+    F: Fn(&mut AbstractStreamManager<StreamImpl>, VarInt) -> Result<(), TransportError>,
+{
+    for local_ep_type in [endpoint::Type::Client, endpoint::Type::Server] {
+        for stream_type in [StreamType::Unidirectional, StreamType::Bidirectional] {
+            for initiator in [endpoint::Type::Client, endpoint::Type::Server] {
+                for is_finished in [false, true] {
+                    let is_local = initiator == local_ep_type;
+                    let mut manager = create_stream_manager_of(local_ep_type);
+
+                    let stream_id = StreamId::initial(initiator, stream_type);
+                    if is_local {
+                        assert_eq!(stream_id, try_open(&mut manager, stream_type).unwrap());
+                    } else {
+                        let frame = stream_data(stream_id, VarInt::from_u8(0), &[][..], false);
+                        assert_eq!(Ok(()), manager.on_data(&frame));
+                    }
+                    assert!(manager.active_streams().contains(&stream_id));
+
+                    if is_finished {
+                        finish_stream(&mut manager, local_ep_type, stream_id);
+                    }
+
+                    let result = on_frame(&mut manager, stream_id.into());
+
+                    if stream_type.is_unidirectional() && is_local == targets_receive_side {
+                        assert_is_transport_error(result, TransportError::STREAM_STATE_ERROR);
+                    } else {
+                        assert_eq!(Ok(()), result);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn stream_frame_is_rejected_on_send_only_stream() {
+    assert_rejected_in_wrong_direction(true, |manager, stream_id| {
+        manager.on_data(&StreamFrame {
+            stream_id,
+            offset: VarInt::from_u8(0),
+            is_last_frame: false,
+            is_fin: false,
+            data: &[],
+        })
+    });
+}
+
+#[test]
+fn stream_data_blocked_is_rejected_on_send_only_stream() {
+    assert_rejected_in_wrong_direction(true, |manager, stream_id| {
+        manager.on_stream_data_blocked(&StreamDataBlocked {
+            stream_id,
+            stream_data_limit: VarInt::from_u8(0),
+        })
+    });
+}
+
+#[test]
+fn reset_stream_is_rejected_on_send_only_stream() {
+    assert_rejected_in_wrong_direction(true, |manager, stream_id| {
+        manager.on_reset_stream(&ResetStream {
+            stream_id,
+            application_error_code: VarInt::from_u8(1),
+            final_size: VarInt::from_u8(0),
+        })
+    });
+}
+
+#[test]
+fn max_stream_data_is_rejected_on_receive_only_stream() {
+    assert_rejected_in_wrong_direction(false, |manager, stream_id| {
+        manager.on_max_stream_data(&MaxStreamData {
+            stream_id,
+            maximum_stream_data: VarInt::from_u8(1),
+        })
+    });
+}
+
+#[test]
+fn stop_sending_is_rejected_on_receive_only_stream() {
+    assert_rejected_in_wrong_direction(false, |manager, stream_id| {
+        manager.on_stop_sending(&StopSending {
+            stream_id,
+            application_error_code: VarInt::from_u8(1),
+        })
+    });
 }
 
 #[test]
