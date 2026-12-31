@@ -80,7 +80,8 @@
       "server"
     ],
     "msquic": [
-      "client"
+      "client",
+      "server"
     ],
     "mvfst": [
       "client",
@@ -99,7 +100,8 @@
       "server"
     ],
     "quic-go": [
-      "client"
+      "client",
+      "server"
     ],
     "quiche": [
       "client",
@@ -113,7 +115,9 @@
       "client",
       "server"
     ],
-    "xquic": [],
+    "xquic": [
+      "server"
+    ],
     "go-x-net": [
       "client",
       "server"
@@ -364,7 +368,8 @@
       "server"
     ],
     "kwik": [
-      "client"
+      "client",
+      "server"
     ],
     "lsquic": [
       "client",
@@ -610,7 +615,9 @@
     ]
   },
   "handshakeloss": {
-    "aioquic": [],
+    "aioquic": [
+      "client"
+    ],
     "kwik": [
       "client"
     ],
@@ -630,7 +637,10 @@
     ],
     "quic-go": [],
     "quiche": [],
-    "s2n-quic": [],
+    "s2n-quic": [
+      "client",
+      "server"
+    ],
     "s2n-quic-rustls": [
       "client",
       "server"
@@ -724,7 +734,8 @@
     "quiche": [],
     "s2n-quic": [],
     "s2n-quic-rustls": [
-      "client"
+      "client",
+      "server"
     ],
     "xquic": [],
     "quinn": [],
@@ -802,7 +813,8 @@
       "server"
     ],
     "kwik": [
-      "client"
+      "client",
+      "server"
     ],
     "lsquic": [
       "client",
@@ -816,8 +828,7 @@
       "server"
     ],
     "neqo": [
-      "client",
-      "server"
+      "client"
     ],
     "ngtcp2": [
       "client"
@@ -856,14 +867,16 @@
       "server"
     ],
     "kwik": [
-      "client"
+      "client",
+      "server"
     ],
     "lsquic": [
       "client",
       "server"
     ],
     "msquic": [
-      "client"
+      "client",
+      "server"
     ],
     "mvfst": [
       "client",
@@ -977,6 +990,7 @@
   },
   "http3": {
     "aioquic": [
+      "client",
       "server"
     ],
     "kwik": [
@@ -1020,7 +1034,9 @@
       "server"
     ],
     "xquic": [],
-    "chrome": [],
+    "chrome": [
+      "client"
+    ],
     "haproxy": [
       "server"
     ],
