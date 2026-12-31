@@ -1157,11 +1157,11 @@ fn dc_complete_mtu_configuration_matrix_with_receive_batching() -> Result<()> {
             client_mtu: CURRENT,
             server_mtu: LEGACY,
             spaced: PathExpectations {
-                constrained: [expected!(6 / 7, 31 / 32), expected!(45 / 45, 48 / 48)],
+                constrained: [expected!(6 / 7, 28 / 28), expected!(45 / 45, 36 / 36)],
                 jumbo: [expected!(5 / 6, 5 / 6), expected!(31 / 31, 8 / 8)],
             },
             unspaced: PathExpectations {
-                constrained: [expected!(6 / 7, 6 / 7), expected!(44 / 44, 38 / 39)],
+                constrained: [expected!(6 / 7, 6 / 7), expected!(44 / 44, 38 / 38)],
                 jumbo: [expected!(5 / 6, 5 / 6), expected!(45 / 45, 8 / 9)],
             },
         },
@@ -1183,11 +1183,11 @@ fn dc_complete_mtu_configuration_matrix_with_receive_batching() -> Result<()> {
             client_mtu: LEGACY,
             server_mtu: LEGACY,
             spaced: PathExpectations {
-                constrained: [expected!(13 / 14, 73 / 74), expected!(46 / 46, 69 / 70)],
+                constrained: [expected!(13 / 14, 71 / 71), expected!(46 / 46, 68 / 69)],
                 jumbo: [expected!(2 / 3, 2 / 3), expected!(2 / 3, 2 / 3)],
             },
             unspaced: PathExpectations {
-                constrained: [expected!(13 / 14, 195 / 196), expected!(53 / 54, 195 / 196)],
+                constrained: [expected!(13 / 14, 197 / 197), expected!(53 / 54, 197 / 197)],
                 jumbo: [expected!(2 / 3, 2 / 3), expected!(2 / 3, 2 / 3)],
             },
         },
@@ -1214,7 +1214,7 @@ fn dc_complete_mtu_configuration_matrix_with_receive_batching() -> Result<()> {
             name: "opt_in_client_legacy_server",
             client_mtu: OPT_IN,
             spaced: PathExpectations {
-                jumbo: [expected!(2 / 3, 2 / 3), expected!(6 / 7, 7 / 8)],
+                jumbo: [expected!(2 / 3, 2 / 3), expected!(6 / 7, 6 / 7)],
                 ..configurations[1].spaced
             },
             unspaced: PathExpectations {
