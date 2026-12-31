@@ -386,9 +386,11 @@ impl Error {
             {
                 Ok(())
             }
-            // The local connection's idle timer expired
-            connection::Error::IdleTimerExpired { .. } => Ok(()),
             // Otherwise return the real error to the user
+            //
+            // This includes the local connection's idle timer expiring, which is
+            // reported as `IdleTimerExpired`, consistent with the other connection
+            // and stream APIs.
             _ => Err(error),
         }
     }
@@ -683,4 +685,31 @@ mod metrics {
         InvalidConfiguration => "INVALID_CONFIGURATION",
         Unspecified => "UNSPECIFIED",
     );
+}
+
+#[cfg(test)]
+mod accept_error_tests {
+    use super::*;
+
+    #[test]
+    fn into_accept_error_test() {
+        // A local close without an error ends the accept stream
+        assert!(Error::into_accept_error(Error::closed(endpoint::Location::Local)).is_ok());
+
+        // An application close sent during the handshake ends the accept stream
+        let error = Error::from(transport::Error::APPLICATION_ERROR);
+        assert!(Error::into_accept_error(error).is_ok());
+
+        // An idle timeout is reported as an error
+        assert!(matches!(
+            Error::into_accept_error(Error::idle_timer_expired()),
+            Err(Error::IdleTimerExpired { .. })
+        ));
+
+        // Other errors are reported as-is
+        assert!(matches!(
+            Error::into_accept_error(Error::stateless_reset()),
+            Err(Error::StatelessReset { .. })
+        ));
+    }
 }
