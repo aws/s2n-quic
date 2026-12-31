@@ -10,6 +10,7 @@ use crate::{
         ConnectionContainer, ConnectionContainerIterationResult, ConnectionIdMapper,
         InternalConnectionId, InternalConnectionIdGenerator, Trait as _,
     },
+    contexts::ConnectionOnTransmitError,
     endpoint,
     endpoint::close::CloseHandle,
     recovery::congestion_controller::{self, Endpoint as _},
@@ -46,8 +47,9 @@ use s2n_quic_core::{
     stateless_reset::token::{Generator as _, LEN as StatelessResetTokenLen},
     time::{Clock, Timestamp},
     token::{self, Format},
-    transport::parameters::{
-        ClientTransportParameters, DcSupportedVersions, MtuProbingCompleteSupport,
+    transport::{
+        self,
+        parameters::{ClientTransportParameters, DcSupportedVersions, MtuProbingCompleteSupport},
     },
 };
 
@@ -137,6 +139,7 @@ impl<Cfg: Config> s2n_quic_core::endpoint::Endpoint for Endpoint<Cfg> {
         let endpoint_context = self.config.context();
 
         let timestamp = clock.get_time();
+        let close_packet_buffer = &mut self.close_packet_buffer;
 
         self.connections.iterate_transmission_list(|connection| {
             // if we no longer have capacity, then put the connection at the front of the queue for
@@ -145,14 +148,30 @@ impl<Cfg: Config> s2n_quic_core::endpoint::Endpoint for Endpoint<Cfg> {
                 return ConnectionContainerIterationResult::BreakAndInsertAtFront;
             }
 
-            // ignore the transmission error and just query the queue capacity instead
-            let _ = connection.on_transmit(
+            let result = connection.on_transmit(
                 queue,
                 endpoint_context.random_generator,
                 timestamp,
                 endpoint_context.event_subscriber,
                 endpoint_context.packet_interceptor,
             );
+
+            // Other transmission errors are ignored; the queue capacity is checked instead
+            if let Err(ConnectionOnTransmitError::EncryptionFailed) = result {
+                // A packet failed to encrypt after its frames were written, so the connection
+                // state can no longer be trusted. Close only this connection.
+                connection.close(
+                    transport::Error::INTERNAL_ERROR
+                        .with_reason("packet encryption failed")
+                        .into(),
+                    endpoint_context.connection_close_formatter,
+                    close_packet_buffer,
+                    endpoint_context.random_generator,
+                    timestamp,
+                    endpoint_context.event_subscriber,
+                    endpoint_context.packet_interceptor,
+                );
+            }
 
             // flush the TX queue between connections
             queue.flush();

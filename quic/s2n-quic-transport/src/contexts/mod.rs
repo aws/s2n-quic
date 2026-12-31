@@ -22,6 +22,8 @@ pub enum OnTransmitError {
 pub enum ConnectionOnTransmitError {
     /// It was not possible to obtain a datagram to write into
     NoDatagram,
+    /// A packet could not be encrypted, so the connection must be closed
+    EncryptionFailed,
 }
 
 /// The context parameter which is passed from all external API calls

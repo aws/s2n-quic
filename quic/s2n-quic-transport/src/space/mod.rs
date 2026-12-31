@@ -34,7 +34,10 @@ use s2n_quic_core::{
         StreamsBlocked,
     },
     inet::DatagramInfo,
-    packet::number::{PacketNumber, PacketNumberSpace},
+    packet::{
+        encoding::PacketEncodingError,
+        number::{PacketNumber, PacketNumberSpace},
+    },
     time::{timer, Timestamp},
     transport,
     varint::VarInt,
@@ -567,7 +570,12 @@ impl<Config: endpoint::Config> PacketSpaceManager<Config> {
                                 *context.outcome += outcome;
                                 buffer
                             }
-                            Err(err) => err.take_buffer(),
+                            Err(err) => {
+                                if matches!(err, PacketEncodingError::EncryptionFailed(_)) {
+                                    *context.encryption_failed = true;
+                                }
+                                err.take_buffer()
+                            }
                         }
                     } else {
                         $buffer

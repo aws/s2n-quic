@@ -85,6 +85,12 @@ pub enum PacketEncodingError<'a> {
 
     /// The key used to encrypt the buffer has exceeded the confidentiality limit
     AeadLimitReached(EncoderBuffer<'a>),
+
+    /// The key failed to encrypt the packet
+    ///
+    /// The payload was already written when this happens, so any frame state for the packet
+    /// was updated as if it were sent. The connection should be closed.
+    EncryptionFailed(EncoderBuffer<'a>),
 }
 
 impl<'a> PacketEncodingError<'a> {
@@ -95,6 +101,7 @@ impl<'a> PacketEncodingError<'a> {
             Self::InsufficientSpace(buffer) => buffer,
             Self::EmptyPayload(buffer) => buffer,
             Self::AeadLimitReached(buffer) => buffer,
+            Self::EncryptionFailed(buffer) => buffer,
         }
     }
 }
@@ -270,9 +277,20 @@ pub trait PacketEncoder<K: CryptoKey, H: HeaderKey, Payload: PacketPayloadEncode
 
         // Encrypt the written payload. Note that the tag is appended to the
         // buffer in the `encrypt` function.
-        let (encrypted_payload, remaining) =
-            crate::crypto::encrypt(key, packet_number, packet_number_len, header_len, buffer)
-                .expect("encryption should always work");
+        let (encrypted_payload, remaining) = match crate::crypto::encrypt_or_return_buffer(
+            key,
+            packet_number,
+            packet_number_len,
+            header_len,
+            buffer,
+        ) {
+            Ok(result) => result,
+            Err((_error, mut buffer)) => {
+                // Discard the partially written packet
+                buffer.set_position(0);
+                return Err(PacketEncodingError::EncryptionFailed(buffer));
+            }
+        };
 
         // Protect the packet
         let protected_payload = crate::crypto::protect(header_key, encrypted_payload)

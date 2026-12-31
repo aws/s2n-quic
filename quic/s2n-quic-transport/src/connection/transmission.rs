@@ -31,6 +31,9 @@ pub struct ConnectionTransmissionContext<'a, 'sub, Config: endpoint::Config> {
     pub random_generator: &'a mut Config::RandomGenerator,
     pub publisher: &'a mut event::ConnectionPublisherSubscriber<'sub, Config::EventSubscriber>,
     pub packet_interceptor: &'a mut Config::PacketInterceptor,
+    /// Set when a packet could not be encrypted. The connection must be closed, since frame state
+    /// was already updated as if the packet was sent.
+    pub encryption_failed: &'a mut bool,
 }
 
 impl<Config: endpoint::Config> ConnectionTransmissionContext<'_, '_, Config> {
@@ -109,6 +112,11 @@ impl<Config: endpoint::Config> tx::Message for ConnectionTransmission<'_, '_, Co
         buffer: tx::PayloadBuffer,
         gso_offset: usize,
     ) -> Result<usize, tx::Error> {
+        // Don't write any more packets once encryption has failed; the connection will be closed
+        if *self.context.encryption_failed {
+            return Err(tx::Error::EmptyPayload);
+        }
+
         let space_manager = &mut self.space_manager;
         let buffer = unsafe {
             // the WriterContext has its own checks for buffer capacity so convert `buffer` into a
@@ -265,6 +273,11 @@ impl<Config: endpoint::Config> tx::Message for ConnectionTransmission<'_, '_, Co
                         // move to the next packet space
                         encoder
                     }
+                    Err(PacketEncodingError::EncryptionFailed(encoder)) => {
+                        // the connection is closed after this transmission
+                        *self.context.encryption_failed = true;
+                        encoder
+                    }
                 }
             } else {
                 encoder
@@ -303,6 +316,11 @@ impl<Config: endpoint::Config> tx::Message for ConnectionTransmission<'_, '_, Co
                     }
                     Err(PacketEncodingError::AeadLimitReached(encoder)) => {
                         // move to the next packet space
+                        encoder
+                    }
+                    Err(PacketEncodingError::EncryptionFailed(encoder)) => {
+                        // the connection is closed after this transmission
+                        *self.context.encryption_failed = true;
                         encoder
                     }
                 };
@@ -389,6 +407,11 @@ impl<Config: endpoint::Config> tx::Message for ConnectionTransmission<'_, '_, Co
                     }
                     Err(PacketEncodingError::AeadLimitReached(encoder)) => {
                         // move to the next packet space
+                        encoder
+                    }
+                    Err(PacketEncodingError::EncryptionFailed(encoder)) => {
+                        // the connection is closed after this transmission
+                        *self.context.encryption_failed = true;
                         encoder
                     }
                 }

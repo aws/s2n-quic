@@ -212,6 +212,23 @@ pub fn encrypt<'a, K: Key>(
     header_len: usize,
     payload: scatter::Buffer<'a>,
 ) -> Result<(EncryptedPayload<'a>, EncoderBuffer<'a>), packet_protection::Error> {
+    encrypt_or_return_buffer(key, packet_number, packet_number_len, header_len, payload)
+        .map_err(|(error, _buffer)| error)
+}
+
+/// Encrypts a cleartext payload with a crypto key into a `EncryptedPayload`
+///
+/// On failure, the buffer is returned along with the error so the caller can keep using it. The
+/// contents of the packet that failed to encrypt are unspecified.
+#[inline]
+pub(crate) fn encrypt_or_return_buffer<'a, K: Key>(
+    key: &mut K,
+    packet_number: PacketNumber,
+    packet_number_len: PacketNumberLen,
+    header_len: usize,
+    payload: scatter::Buffer<'a>,
+) -> Result<(EncryptedPayload<'a>, EncoderBuffer<'a>), (packet_protection::Error, EncoderBuffer<'a>)>
+{
     let header_with_pn_len = packet_number_len.bytesize() + header_len;
 
     let (mut payload, extra) = payload.into_inner();
@@ -226,19 +243,27 @@ pub fn encrypt<'a, K: Key>(
     // reserve bytes for the tag
     payload.advance_position(key.tag_len());
 
-    let (payload, remaining) = payload.split_off();
-
     debug_assert!(
         header_with_pn_len < payload.len(),
         "header len ({}) should be less than payload ({})",
         header_with_pn_len,
         payload.len()
     );
-    let (header, body) = payload.split_at_mut(header_with_pn_len);
-    let mut body = EncoderBuffer::new(body);
-    body.advance_position(inline_len);
-    let mut body = scatter::Buffer::new_with_extra(body, extra);
-    key.encrypt(packet_number.as_crypto_nonce(), header, &mut body)?;
+
+    // Encrypt through a reborrow of the buffer so it can be handed back if the key fails
+    let result = {
+        let (header, body) = payload.as_mut_slice().split_at_mut(header_with_pn_len);
+        let mut body = EncoderBuffer::new(body);
+        body.advance_position(inline_len);
+        let mut body = scatter::Buffer::new_with_extra(body, extra);
+        key.encrypt(packet_number.as_crypto_nonce(), header, &mut body)
+    };
+
+    if let Err(error) = result {
+        return Err((error, payload));
+    }
+
+    let (payload, remaining) = payload.split_off();
 
     let encrypted_payload = EncryptedPayload::new(header_len, packet_number_len, payload);
     let remaining = EncoderBuffer::new(remaining);
