@@ -36,6 +36,39 @@ fn round_trip() {
     });
 }
 
+/// The reserved bits of a long header must be zero once header and packet protection are removed.
+#[test]
+fn long_header_reserved_bits() {
+    let samples: [(&str, &[u8]); 2] = [
+        ("initial", include_bytes!("test_samples/initial.bin")),
+        ("handshake", include_bytes!("test_samples/handshake.bin")),
+    ];
+
+    for (name, sample) in samples {
+        let remote_address = SocketAddress::default();
+        let connection_info = ConnectionInfo::new(&remote_address);
+
+        for reserved_bits in [0x00, 0x04, 0x08, 0x0c] {
+            let mut data = sample.to_vec();
+            data[0] |= reserved_bits;
+
+            let (packet, _) =
+                ProtectedPacket::decode(DecoderBufferMut::new(&mut data), &connection_info, &20)
+                    .unwrap();
+            let result = decrypt_packet(packet);
+
+            if reserved_bits == 0 {
+                assert!(result.is_ok(), "{name}: valid packet was rejected");
+            } else {
+                assert!(
+                    matches!(result, Err(ProcessingError::ConnectionError(_))),
+                    "{name}: reserved bits {reserved_bits:#x} were accepted"
+                );
+            }
+        }
+    }
+}
+
 fn decrypt_packet(packet: ProtectedPacket) -> Result<CleartextPacket, ProcessingError> {
     use ProtectedPacket::*;
     match packet {

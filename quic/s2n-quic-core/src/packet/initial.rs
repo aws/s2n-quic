@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
+    connection::ProcessingError,
     crypto::{packet_protection, EncryptedPayload, InitialHeaderKey, InitialKey, ProtectedPayload},
     packet::{
         decoding::HeaderDecoder,
@@ -16,6 +17,7 @@ use crate::{
         },
         KeyPhase, Tag,
     },
+    transport,
     varint::VarInt,
 };
 use s2n_codec::{CheckedRange, DecoderBufferMut, DecoderBufferMutResult, Encoder, EncoderValue};
@@ -163,7 +165,7 @@ impl<'a> EncryptedInitial<'a> {
     pub fn decrypt<C: InitialKey>(
         self,
         crypto: &C,
-    ) -> Result<CleartextInitial<'a>, packet_protection::Error> {
+    ) -> Result<CleartextInitial<'a>, ProcessingError> {
         let Initial {
             version,
             destination_connection_id,
@@ -176,6 +178,18 @@ impl<'a> EncryptedInitial<'a> {
         let (header, payload) = crate::crypto::decrypt(crypto, packet_number, payload)?;
 
         let header = header.into_less_safe_slice();
+
+        //= https://www.rfc-editor.org/rfc/rfc9000#section-17.2
+        //# The value
+        //# included prior to protection MUST be set to 0.  An endpoint MUST
+        //# treat receipt of a packet that has a non-zero value for these bits
+        //# after removing both packet and header protection as a connection
+        //# error of type PROTOCOL_VIOLATION.
+        if header[0] & super::long::RESERVED_BITS_MASK != 0 {
+            return Err(transport::Error::PROTOCOL_VIOLATION
+                .with_reason("reserved bits are non-zero")
+                .into());
+        }
 
         let destination_connection_id = destination_connection_id.get(header);
         let source_connection_id = source_connection_id.get(header);
