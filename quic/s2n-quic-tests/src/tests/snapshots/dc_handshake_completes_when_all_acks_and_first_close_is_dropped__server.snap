@@ -59,18 +59,18 @@ input_file: quic/s2n-quic-tests/src/tests/dc.rs
  275.       >     F OneRtt(2) DC_STATELESS_RESET_TOKENS
 
 
- 550.       > D len=70
- 550.       >   P OneRtt(4) len=70
- 550.       >     F OneRtt(4) ACK
- 550.       >     F OneRtt(4) HANDSHAKE_DONE
- 550.       >     F OneRtt(4) DC_STATELESS_RESET_TOKENS
- 550.       > D len=70
- 550.       >   P OneRtt(6) len=70
- 550.       >     F OneRtt(6) ACK
- 550.       >     F OneRtt(6) HANDSHAKE_DONE
- 550.       >     F OneRtt(6) DC_STATELESS_RESET_TOKENS
+ 512.500    > D len=70
+ 512.500    >   P OneRtt(4) len=70
+ 512.500    >     F OneRtt(4) ACK
+ 512.500    >     F OneRtt(4) HANDSHAKE_DONE
+ 512.500    >     F OneRtt(4) DC_STATELESS_RESET_TOKENS
+ 512.500    > D len=70
+ 512.500    >   P OneRtt(6) len=70
+ 512.500    >     F OneRtt(6) ACK
+ 512.500    >     F OneRtt(6) HANDSHAKE_DONE
+ 512.500    >     F OneRtt(6) DC_STATELESS_RESET_TOKENS
 
- 775.       < D len=50
- 775.       <   P OneRtt(4) len=50
- 775.       <     F OneRtt(4) CONNECTION_CLOSE
- 775.       | dc_state_changed=Complete
+ 737.500    < D len=50
+ 737.500    <   P OneRtt(4) len=50
+ 737.500    <     F OneRtt(4) CONNECTION_CLOSE
+ 737.500    | dc_state_changed=Complete
