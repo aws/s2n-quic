@@ -8,6 +8,10 @@ echo "generating pem CA private key and certificate"
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -x509 -nodes -out cert.pem -keyout key.pem -days 65536 -config config/ca.cnf
 
 
+echo "generating an ECDSA P-256 private key and certificate for the tests that need this type"
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -x509 -nodes -out ecdsa_p256_cert.pem -keyout ecdsa_p256_key.pem -days 65536 -config config/ca.cnf
+openssl pkcs8 -topk8 -nocrypt -outform DER -in ecdsa_p256_key.pem -out ecdsa_p256_key.der
+
 echo "generating PKCS #1 encoded CA private key and certificate"
 openssl genrsa -f4 -out key_pkcs1.pem 2048
 openssl req -new -x509 -key key_pkcs1.pem -out cert_pkcs1.pem -days 65536 -config config/ca.cnf

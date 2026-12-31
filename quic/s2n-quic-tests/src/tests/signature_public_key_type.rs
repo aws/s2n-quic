@@ -23,9 +23,9 @@ struct Case {
 
 const ECDSA_P256: Case = Case {
     name: "ECDSA P-256",
-    server_cert: certificates::CERT_PEM,
-    server_key: certificates::KEY_PEM,
-    client_trust: certificates::CERT_PEM,
+    server_cert: certificates::ECDSA_P256_CERT_PEM,
+    server_key: certificates::ECDSA_P256_KEY_PEM,
+    client_trust: certificates::ECDSA_P256_CERT_PEM,
     client_identity: None,
     expected: (Some("ecdsa_secp256r1"), None),
 };
@@ -203,8 +203,8 @@ fn public_key_type_is_absent_on_resumed_h3_connections() {
         let server = Server::builder()
             .with_io(handle.builder().build()?)?
             .with_tls(build_server_resumption_provider(
-                certificates::CERT_PEM,
-                certificates::KEY_PEM,
+                certificates::ECDSA_P256_CERT_PEM,
+                certificates::ECDSA_P256_KEY_PEM,
             )?)?
             .with_event(tracing_events(true, model.clone()))?
             .start()?;
@@ -213,7 +213,7 @@ fn public_key_type_is_absent_on_resumed_h3_connections() {
         let client = Client::builder()
             .with_io(handle.builder().build()?)?
             .with_tls(build_client_resumption_provider(
-                certificates::CERT_PEM,
+                certificates::ECDSA_P256_CERT_PEM,
                 &handler,
             )?)?
             .with_event(subscriber(&full, model.clone()))?
@@ -248,7 +248,7 @@ fn public_key_type_is_absent_on_resumed_h3_connections() {
         let client = Client::builder()
             .with_io(handle.builder().build()?)?
             .with_tls(build_client_resumption_provider(
-                certificates::CERT_PEM,
+                certificates::ECDSA_P256_CERT_PEM,
                 &handler,
             )?)?
             .with_event(subscriber(&resumed, model.clone()))?
