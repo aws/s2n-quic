@@ -848,6 +848,7 @@ impl Interceptor for TruncatePadding {
 
         let buffer = payload.flatten();
 
+        let len = buffer.as_mut_slice().len();
         let mut pos = None;
 
         for (idx, v) in buffer.as_mut_slice().iter().copied().enumerate().rev() {
@@ -859,7 +860,8 @@ impl Interceptor for TruncatePadding {
             break;
         }
 
-        if let Some(pos) = pos {
+        // A packet full of crypto data has no padding, but its last bytes can be zero by chance
+        if let Some(pos) = pos.filter(|pos| len - pos > 16) {
             buffer.set_position(pos);
         }
     }
