@@ -155,6 +155,7 @@ impl<Config: endpoint::Config> InitialSpace<Config> {
         buffer: EncoderBuffer<'a>,
     ) -> Result<(transmission::Outcome, EncoderBuffer<'a>), PacketEncodingError<'a>> {
         let mut packet_number = self.tx_packet_numbers.next();
+        let mut skipped_packet_number = None;
 
         if self.recovery_manager.requires_probe() && packet_number.as_u64() != 0 {
             context
@@ -167,9 +168,7 @@ impl<Config: endpoint::Config> InitialSpace<Config> {
             //= https://www.rfc-editor.org/rfc/rfc9002#section-6.2.4
             //# If the sender wants to elicit a faster acknowledgement on PTO, it can
             //# skip a packet number to eliminate the acknowledgment delay.
-
-            // TODO Does this interact negatively with persistent congestion detection, which
-            //      relies on consecutive packet numbers?
+            skipped_packet_number = Some(packet_number);
             packet_number = packet_number.next().unwrap();
         }
 
@@ -226,6 +225,9 @@ impl<Config: endpoint::Config> InitialSpace<Config> {
             &mut recovery_context,
             context.publisher,
         );
+        if let Some(skipped_packet_number) = skipped_packet_number {
+            recovery_manager.on_packet_number_skipped(skipped_packet_number);
+        }
 
         context
             .publisher

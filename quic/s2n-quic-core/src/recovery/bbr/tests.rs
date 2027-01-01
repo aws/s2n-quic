@@ -1102,6 +1102,51 @@ fn control_update_required() {
     assert!(!bbr.control_update_required(model_updated, Some(Duration::from_millis(100))));
 }
 
+//= https://www.rfc-editor.org/rfc/rfc9002#section-7.6.2
+//= type=test
+//# When persistent congestion is declared, the sender's congestion
+//# window MUST be reduced to the minimum congestion window
+//# (kMinimumWindow), similar to a TCP sender's response on an RTO
+//# [RFC5681].
+#[test]
+fn on_packet_lost_persistent_congestion() {
+    let mut bbr = BbrCongestionController::new(MINIMUM_MAX_DATAGRAM_SIZE, Default::default());
+    let now = NoopClock.get_time();
+    let mut publisher = event::testing::Publisher::snapshot();
+    let mut publisher = PathPublisher::new(&mut publisher, path::Id::test_id());
+
+    let lost_packet = PacketInfo {
+        delivered_bytes: 0,
+        delivered_time: now,
+        lost_bytes: 0,
+        ecn_ce_count: 0,
+        first_sent_time: now,
+        bytes_in_flight: 10000,
+        is_app_limited: false,
+    };
+
+    bbr.cwnd = 100_000;
+    bbr.prior_cwnd = 100_000;
+    bbr.bytes_in_flight = Counter::new(1000);
+
+    bbr.on_packet_lost(
+        100,
+        lost_packet,
+        true,
+        true,
+        &mut random::testing::Generator::default(),
+        now,
+        &mut publisher,
+    );
+
+    assert_eq!(
+        BbrCongestionController::minimum_window(MINIMUM_MAX_DATAGRAM_SIZE),
+        bbr.cwnd
+    );
+    // Exiting ProbeRTT must not restore the congestion window from before persistent congestion
+    assert_eq!(0, bbr.prior_cwnd);
+}
+
 #[test]
 fn on_mtu_update_increase() {
     let mut mtu = 5000;
