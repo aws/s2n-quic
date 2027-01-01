@@ -1,9 +1,0 @@
-target = "https://www.rfc-editor.org/rfc/rfc9002#section-7.7"
-
-[[TODO]]
-quote = '''
-To avoid delaying their delivery to the peer, packets
-containing only ACK frames SHOULD therefore not be paced.
-'''
-feature = "Packet pacing"
-tracking-issue = "1072"

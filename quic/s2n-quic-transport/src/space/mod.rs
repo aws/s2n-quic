@@ -8,7 +8,7 @@ use crate::{
     path::{path_event, Path},
     processed_packet::ProcessedPacket,
     stream::Manager as _,
-    transmission,
+    transmission::{self, interest::Provider as _},
 };
 use bytes::Bytes;
 use core::{
@@ -493,6 +493,15 @@ impl<Config: endpoint::Config> PacketSpaceManager<Config> {
             .chain(self.handshake.iter().map(|space| space.requires_probe()))
             .chain(self.application.iter().map(|space| space.requires_probe()))
             .any(|requires_probe| requires_probe)
+    }
+
+    /// Returns `true` if any of the packet spaces has an ACK that needs to be sent
+    pub fn requires_ack(&self) -> bool {
+        core::iter::empty()
+            .chain(self.initial.iter().map(|space| &space.ack_manager))
+            .chain(self.handshake.iter().map(|space| &space.ack_manager))
+            .chain(self.application.iter().map(|space| &space.ack_manager))
+            .any(|ack_manager| ack_manager.has_transmission_interest())
     }
 
     pub fn is_handshake_confirmed(&self) -> bool {
