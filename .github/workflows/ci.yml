@@ -158,19 +158,39 @@ jobs:
 
       # TODO translate json reports to in-action warnings
       - name: Run cargo clippy on all workspaces
+        id: clippy
         run: |
-          CLIPPY_FIX_FLAG=""
-          if [ "${{ steps.should_fix.outputs.SHOULD_FIX }}" == "true" ]; then
-            CLIPPY_FIX_FLAG='--fix --allow-dirty'
-          fi
-
+          set -o pipefail
+          HAS_REMAINING_LINTS=false
           WORKSPACES=$(echo '${{ needs.env.outputs.workspaces }}' | jq -r '.[]')
           for workspace in $WORKSPACES; do
             echo "Running clippy on $workspace"
             cd "$workspace"
-            cargo clippy --all-features --all-targets --workspace $CLIPPY_FIX_FLAG -- -D warnings
-            cd $GITHUB_WORKSPACE
+            if [ "${{ steps.should_fix.outputs.SHOULD_FIX }}" == "true" ]; then
+              # `-D warnings` only applies to workspace members, so only their diagnostics
+              # count, matching what the strict run on push and pull requests rejects.
+              members=$(cargo metadata --no-deps --format-version 1 | jq -c '.workspace_members')
+              log=$(mktemp "$RUNNER_TEMP/clippy.XXXXXX")
+              status=0
+              cargo clippy --all-features --all-targets --workspace --fix --allow-dirty --message-format=json -- -D warnings > "$log" || status=$?
+              # `--fix` checks a target more than once, so print each diagnostic once.
+              jq -rn '[inputs | select(.reason == "compiler-message") | .message.rendered // empty] | unique[]' "$log"
+              remaining=$(jq -n --argjson members "$members" 'any(inputs;
+                .reason == "compiler-message" and (.message.level == "warning" or .message.level == "error") and
+                (.package_id | IN($members[]))
+              )' "$log")
+              rm "$log"
+              if [ "$remaining" == "true" ]; then
+                HAS_REMAINING_LINTS=true
+              elif [ "$status" -ne 0 ]; then
+                exit "$status"
+              fi
+            else
+              cargo clippy --all-features --all-targets --workspace -- -D warnings
+            fi
+            cd "$GITHUB_WORKSPACE"
           done
+          echo "HAS_REMAINING_LINTS=$HAS_REMAINING_LINTS" >> "$GITHUB_OUTPUT"
 
       - name: Create clippy pull request
         if: steps.should_fix.outputs.SHOULD_FIX == 'true'
@@ -185,6 +205,10 @@ jobs:
 
             ### Testing:
             CI clippy test should pass.
+
+      - name: Fail if clippy lints remain
+        if: steps.should_fix.outputs.SHOULD_FIX == 'true' && steps.clippy.outputs.HAS_REMAINING_LINTS == 'true'
+        run: exit 1
 
   udeps:
     runs-on: ubuntu-latest
